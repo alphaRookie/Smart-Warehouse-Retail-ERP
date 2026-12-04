@@ -126,6 +126,51 @@ def get_kpis_summary(filters: dict | None = None) -> dict:
     return result
 
 
+def get_sales_trends(filters: dict | None = None) -> list[dict]:
+    """Get daily revenue, profit, and units sold for line/area charts."""
+    filters = filters or {}
+    key = _cache_key("sales_trends", filters)
+    if (cached := cache.get(key)) is not None:
+        return cached
+
+    start_dt, end_dt, _, _ = _resolve_date_range(filters, default_days=30)
+
+    sales_qs = _apply_sales_filters(
+        Sales.objects.filter(created_at__range=(start_dt, end_dt)),
+        filters,
+    )
+
+    # Group sales by day
+    daily_qs = (
+        sales_qs.annotate(date=TruncDate("created_at"))
+        .values("date")
+        .annotate(
+            revenue=Sum("total_revenue"),
+            units_sold=Sum("quantity_sold"),
+            profit=Sum(
+                ExpressionWrapper(
+                    F("total_revenue") - (F("product__unit_cost") * F("quantity_sold")),
+                    output_field=DecimalField(max_digits=12, decimal_places=2),
+                )
+            ),
+        )
+        .order_by("date")
+    )
+
+    result = [
+        {
+            "date": row["date"].isoformat(),
+            "revenue": float(row["revenue"] or 0),
+            "profit": float(row["profit"] or 0),
+            "units_sold": row["units_sold"] or 0,
+        }
+        for row in daily_qs
+    ]
+
+    cache.set(key, result, timeout=CACHE_TTL)
+    return result
+
+
 def invalidate_analytics_cache() -> None:
     """Clear cached analytics in Redis when new sales or predictions are saved."""
     conn = get_redis_connection("default")
