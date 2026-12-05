@@ -1,5 +1,8 @@
 from django.urls import path
 from . import views
+from .analytics.views import (
+    FinancialAnalyticAPIView,
+)
 
 urlpatterns = [
     path("product", views.ProductAPIView.as_view(), name="list-products"),
@@ -27,4 +30,8 @@ urlpatterns = [
 
     path('notification', views.NotificationView.as_view(), name='notif-list'),
     path('notification/<int:pk>', views.NotificationItemAPIView.as_view(), name='notif-detail'),
+
+
+    # Analytics endpoints
+    path("analytics/financial", FinancialAnalyticAPIView.as_view(), name="financial-analytics"),
 ]
