@@ -13,6 +13,8 @@ import os
 import logging
 import json
 
+from inventory.analytics.services import invalidate_analytics_cache
+
 
 class ProductService(): 
     @staticmethod
@@ -221,6 +223,7 @@ class SalesService():
 
         SalesService._decrease_stock(sales=sales) # still using what stored in RAM
         sales.save()
+        invalidate_analytics_cache() # wipes old redis cache after sales created
         return sales
 
 
