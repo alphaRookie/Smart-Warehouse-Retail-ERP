@@ -29,6 +29,8 @@ import RegisterPage from './pages/settings/auth/Register';
 import ForgotPasswordPage from './pages/settings/auth/ForgotPassword';
 import ProfilePage from './pages/settings/Profile';
 
+import FinancialAnalytic from './pages/FinancialAnalytic';
+
 
 export default function App() {
   return (
@@ -69,6 +71,7 @@ export default function App() {
               <Route path="/spoilage" element={<SpoilCheckPage />} />
               <Route path="/spoilage/:id" element={<SpoilCheckDetailPage />} />
               <Route path="/scheduler" element={<TaskScheduler />} />
+              <Route path="/analytic/overview" element={<FinancialAnalytic />} />
             </Route>
 
           </Route>
