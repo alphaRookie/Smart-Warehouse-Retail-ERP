@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 from .services import (
     get_kpis_summary,
     get_sales_trends,
+    get_inventory_health,
 )
 
 
@@ -71,3 +72,14 @@ class FinancialAnalyticAPIView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class InventoryHealthAnalyticsAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        # validate filters then return top sellers, dead stock, and shelf capacity bars
+        filters, error = _extract_filters(request, default_days=30)
+        if error:
+            return Response({"detail": error}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(get_inventory_health(filters), status=status.HTTP_200_OK)
