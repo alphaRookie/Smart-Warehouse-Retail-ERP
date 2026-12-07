@@ -1,15 +1,14 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from django.conf import settings
 from django.core.cache import cache
-from django.db.models import Sum, Count, F, Q, ExpressionWrapper, DecimalField
+from django.db.models import Sum, Count, F, Q, ExpressionWrapper, DecimalField, Subquery, OuterRef, IntegerField
 from django.db.models.functions import TruncDate, Coalesce
 from django.utils import timezone
 from django_redis import get_redis_connection
 
-from inventory.models import Product, Sales, Shelf, OrderPrediction, SpoilageCheck
+from inventory.models import Product, Sales, Shelf, OrderPrediction, SpoilageCheck, ProductShelf
 
-CACHE_TTL = 60 * 5  # Cache results in Redis for 5 minutes
+CACHE_TTL = 60 * 5  # keep saved dashboard numbers in Redis RAM for 5 mins so DB doesn't re-calculate every refresh
 
 
 def _resolve_date_range(filters: dict, default_days: int = 30):
@@ -20,53 +19,58 @@ def _resolve_date_range(filters: dict, default_days: int = 30):
     start_str = filters.get("start_date")
     end_str = filters.get("end_date")
 
+    # if user picked custom start & end date in calendar, use that
     if start_str and end_str:
         start_d = date.fromisoformat(str(start_str))
         end_d = date.fromisoformat(str(end_str))
     else:
+        # otherwise fallback to quick buttons like "last 7 days" or "last 30 days"
         days = int(filters.get("days") or default_days)
         end_d = today
         start_d = today - timedelta(days=days)
 
+    # stretch start to 00:00:00 and end to 23:59:59 so we don't miss sales at edge hours
     start_dt = timezone.make_aware(datetime.combine(start_d, datetime.min.time()))
     end_dt = timezone.make_aware(datetime.combine(end_d, datetime.max.time()))
     return start_dt, end_dt, start_d, end_d
 
-
 def _apply_sales_filters(qs, filters: dict):
     """Apply optional product, weather type, or shelf category filters to a Sales queryset."""
+    # narrow down the sales list only if frontend sent specific dropdown filters
     if filters.get("product_id"):
         qs = qs.filter(product_id=filters["product_id"])
     if filters.get("weather_type"):
         qs = qs.filter(product__type=filters["weather_type"])
     if filters.get("category"):
+        # distinct() prevents double counting if 1 product sits on 2 shelves of the same category
         qs = qs.filter(product__shelves__category=filters["category"]).distinct()
     return qs
 
-
 def _cache_key(prefix: str, filters: dict) -> str:
     """Build a unique Redis key from all active filter values."""
+    # turn active filters into a neat text label (e.g., "days=30&weather_type=HEAT_BOOST") so each filter combo has its own cache slot
     clean = "&".join(f"{k}={v}" for k, v in sorted(filters.items()) if v is not None)
     return f"analytics:{prefix}:{clean or 'default'}"
 
 
-
+# ---------- Financial Analytic Part ----------
 def get_kpis_summary(filters: dict | None = None) -> dict:
     """Get summary cards: revenue, profit, units sold, spoilage saved, and expired loss."""
     filters = filters or {}
     key = _cache_key("kpis", filters)
+    # check Redis scratchpad first; if already calculated recently, return instantly
     if (cached := cache.get(key)) is not None:
         return cached
 
     start_dt, end_dt, start_d, end_d = _resolve_date_range(filters, default_days=30)
 
-    # Filter sales by date and any optional product/category/weather filters
+    # grab all sales inside the chosen date window and apply any dropdown filters
     sales_qs = _apply_sales_filters(
         Sales.objects.filter(created_at__range=(start_dt, end_dt)),
         filters,
     )
 
-    # Sum revenue, units, and profit (revenue - unit_cost * qty)
+    # add up total money in, total items sold, and pure profit (money in minus modal cost)
     totals = sales_qs.aggregate(
         revenue=Sum("total_revenue"),
         units_sold=Sum("quantity_sold"),
@@ -78,11 +82,12 @@ def get_kpis_summary(filters: dict | None = None) -> dict:
         ),
     )
 
+    # fallback to 0 if there were zero sales so math below doesn't crash on None
     total_revenue = totals["revenue"] or Decimal("0.00")
     total_profit = totals["profit"] or Decimal("0.00")
     total_units_sold = totals["units_sold"] or 0
 
-    # Calculate cost of active stock that already expired
+    # find active items sitting in warehouse that already passed their expire_date (dead money)
     expired_qs = Product.objects.filter(
         is_deleted=False,
         quantity__gt=0,
@@ -93,6 +98,7 @@ def get_kpis_summary(filters: dict | None = None) -> dict:
     if filters.get("weather_type"):
         expired_qs = expired_qs.filter(type=filters["weather_type"])
 
+    # multiply leftover expired stock by its modal cost to see how much money was wasted
     expired_loss = expired_qs.aggregate(
         loss=Sum(
             ExpressionWrapper(
@@ -102,11 +108,12 @@ def get_kpis_summary(filters: dict | None = None) -> dict:
         )
     )["loss"] or Decimal("0.00")
 
-    # Calculate revenue from risky items that sold before expiring
+    # grab IDs of risky items that our spoilage checker warned about in this period
     flagged_ids = SpoilageCheck.objects.filter(
         created_at__range=(start_dt, end_dt)
     ).values_list("product_id", flat=True).distinct()
 
+    # sum revenue from those warned items that actually managed to sell before expiring (money rescued)
     spoilage_saved = sales_qs.filter(product_id__in=flagged_ids).aggregate(
         saved=Sum("total_revenue")
     )["saved"] or Decimal("0.00")
@@ -116,12 +123,13 @@ def get_kpis_summary(filters: dict | None = None) -> dict:
         "end_date": end_d.isoformat(),
         "total_revenue": float(total_revenue),
         "total_profit": float(total_profit),
-        "profit_margin_pct": round(float(total_profit / total_revenue * 100), 2) if total_revenue > 0 else 0.0,
+        "profit_margin_pctg": round(float(total_profit / total_revenue * 100), 2) if total_revenue > 0 else 0.0,
         "total_units_sold": total_units_sold,
         "spoilage_saved_value": float(spoilage_saved),
         "expired_loss_value": float(expired_loss),
     }
 
+    # save finished card numbers into Redis for 5 mins
     cache.set(key, result, timeout=CACHE_TTL)
     return result
 
@@ -140,7 +148,7 @@ def get_sales_trends(filters: dict | None = None) -> list[dict]:
         filters,
     )
 
-    # Group sales by day
+    # chop timestamps into plain calendar dates (TruncDate) and squash each day into 1 chart point
     daily_qs = (
         sales_qs.annotate(date=TruncDate("created_at"))
         .values("date")
@@ -169,6 +177,171 @@ def get_sales_trends(filters: dict | None = None) -> list[dict]:
 
     cache.set(key, result, timeout=CACHE_TTL)
     return result
+
+
+
+# ---------- Inventory (shelf and product) Health Part ----------
+def get_inventory_health(filters: dict | None = None) -> dict:
+    """Get top sellers, <10% sell-through dead stock, and shelf capacity + product breakdown."""
+    filters = filters or {}
+    key = _cache_key("inventory_health_v2", filters)
+    if (cached := cache.get(key)) is not None:
+        return cached
+
+    start_dt, end_dt, start_d, end_d = _resolve_date_range(filters, default_days=30)
+    limit = int(filters.get("limit") or 5)
+
+    # 1. Top-selling products (already provides units_sold + revenue for the custom tooltip)
+    sales_qs = _apply_sales_filters(
+        Sales.objects.filter(created_at__range=(start_dt, end_dt)),
+        filters,
+    )
+    top_qs = (
+        sales_qs.values("product__id", "product__name")
+        .annotate(units_sold=Sum("quantity_sold"), revenue=Sum("total_revenue"))
+        .order_by("-units_sold")[:limit]
+    )
+    top_products = [
+        {
+            "product_id": item["product__id"],
+            "name": item["product__name"],
+            "units_sold": item["units_sold"] or 0,
+            "revenue": float(item["revenue"] or 0),
+        }
+        for item in top_qs
+    ]
+
+    # 2. Dead stock: items on shelves where < 10% of total stock was sold
+    # Math: units_sold / (units_sold + allocated_stock) < 0.10  =>  9 * units_sold < allocated_stock
+    products_qs = Product.objects.filter(is_deleted=False)
+    if filters.get("weather_type"):
+        products_qs = products_qs.filter(type=filters["weather_type"])
+
+    # Subquery 1: Exact shelf stock per product (prevents join multiplication)
+    stock_subquery = (
+        ProductShelf.objects.filter(product=OuterRef("pk"))
+        .values("product")
+        .annotate(total=Sum("quantity"))
+        .values("total")[:1]
+    )
+
+    # Subquery 2: Exact period sales per product (prevents join multiplication)
+    sales_subquery = (
+        Sales.objects.filter(
+            product=OuterRef("pk"),
+            created_at__range=(start_dt, end_dt),
+        )
+        .values("product")
+        .annotate(total=Sum("quantity_sold"))
+        .values("total")[:1]
+    )
+
+    dead_qs = (
+        products_qs.annotate(
+            allocated_stock=Coalesce(Subquery(stock_subquery, output_field=IntegerField()), 0),
+            recent_sales=Coalesce(Subquery(sales_subquery, output_field=IntegerField()), 0),
+        )
+        .annotate(nine_x_sales=F("recent_sales") * 9)
+        .filter(allocated_stock__gt=0, nine_x_sales__lt=F("allocated_stock"))
+        .values("id", "name", "allocated_stock", "recent_sales")
+        .order_by("recent_sales", "-allocated_stock")[:limit]
+    )
+    dead_stock = [
+        {
+            "product_id": item["id"],
+            "name": item["name"],
+            "current_stock": item["allocated_stock"],
+            "units_sold": item["recent_sales"],
+        }
+        for item in dead_qs
+    ]
+
+    # 3. Stock usage per shelf + product breakdown for shelf click drill-down
+    shelves_qs = Shelf.objects.all()
+    if filters.get("shelf_id"):
+        shelves_qs = shelves_qs.filter(id=filters["shelf_id"])
+    if filters.get("category"):
+        shelves_qs = shelves_qs.filter(category=filters["category"])
+
+    shelves_data = (
+        shelves_qs.annotate(
+            total_items=Coalesce(Sum("product_allocations__quantity"), 0),
+            distinct_products=Count(
+                "product_allocations__product",
+                filter=Q(
+                    product_allocations__quantity__gt=0,
+                    product_allocations__product__is_deleted=False,
+                ),
+                distinct=True,
+            ),
+        )
+        .values("id", "category", "max_shelf_capacity", "total_items", "distinct_products")
+        .order_by("id")
+    )
+
+    # Map period sales by product_id without joining Sales onto Shelf allocations
+    sales_by_product = dict(
+        sales_qs.values("product_id")
+        .annotate(total_sold=Coalesce(Sum("quantity_sold"), 0))
+        .values_list("product_id", "total_sold")
+    )
+
+    # Group allocated products per shelf
+    alloc_rows = (
+        shelves_qs.filter(
+            product_allocations__quantity__gt=0,
+            product_allocations__product__is_deleted=False,
+        )
+        .values(
+            "id",
+            "max_shelf_capacity",
+            "product_allocations__product__id",
+            "product_allocations__product__name",
+            "product_allocations__quantity",
+        )
+        .order_by("id", "-product_allocations__quantity")
+    )
+
+    products_by_shelf: dict[int, list[dict]] = {}
+    for row in alloc_rows:
+        pid = row["product_allocations__product__id"]
+        products_by_shelf.setdefault(row["id"], []).append(
+            {
+                "product_id": pid,
+                "name": row["product_allocations__product__name"],
+                "current_stock": row["product_allocations__quantity"],
+                "max_stock": row["max_shelf_capacity"] or 100,
+                "units_sold": sales_by_product.get(pid, 0),
+            }
+        )
+
+    shelf_utilization = []
+    for s in shelves_data:
+        cap = s["max_shelf_capacity"] or 0
+        pctg = round((s["total_items"] / cap) * 100, 1) if cap > 0 else 0.0
+        shelf_utilization.append(
+            {
+                "shelf_id": s["id"],
+                "category": s["category"],
+                "total_items": s["total_items"],
+                "max_capacity": cap,
+                "utilization_pctg": pctg,
+                "distinct_products": s["distinct_products"],
+                "products": products_by_shelf.get(s["id"], []),
+            }
+        )
+
+    result = {
+        "start_date": start_d.isoformat(),
+        "end_date": end_d.isoformat(),
+        "top_products": top_products,
+        "dead_stock": dead_stock,
+        "shelf_utilization": shelf_utilization,
+    }
+
+    cache.set(key, result, timeout=CACHE_TTL)
+    return result
+
 
 
 def invalidate_analytics_cache() -> None:
