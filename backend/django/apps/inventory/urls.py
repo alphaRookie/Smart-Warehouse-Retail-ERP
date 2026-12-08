@@ -2,6 +2,7 @@ from django.urls import path
 from . import views
 from .analytics.views import (
     FinancialAnalyticAPIView,
+    InventoryHealthAnalyticsAPIView
 )
 
 urlpatterns = [
@@ -34,4 +35,5 @@ urlpatterns = [
 
     # Analytics endpoints
     path("analytics/financial", FinancialAnalyticAPIView.as_view(), name="financial-analytics"),
+    path("analytics/inventory-health", InventoryHealthAnalyticsAPIView.as_view(), name="inventory-health-analytics"),
 ]
