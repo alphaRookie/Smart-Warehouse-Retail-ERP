@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, Legend, } from 'recharts';
-import API from '../api/axios';
+import API from '../../api/axios';
 
 // quick date buttons shown in the filter bar
 const PRESET_DAYS = [7, 14, 30, 90];
