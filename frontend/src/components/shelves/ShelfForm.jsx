@@ -48,7 +48,6 @@ export default function ShelfForm({ initialData, onSuccess }) {
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-4 max-w-md">
-      <h3 className="text-lg font-bold text-gray-900">{isEditing ? 'Edit Shelf' : 'Add New Shelf'}</h3>
 
       {errorMessage && (
         <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-3 rounded-lg">

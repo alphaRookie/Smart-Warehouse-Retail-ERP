@@ -1,102 +1,139 @@
-// Handle DELETE
-
-import { Link } from 'react-router-dom';
-import API from '../../api/axios';
 import { useState } from 'react';
-import toast from 'react-hot-toast';
-import { isManager, isSuperUser } from '../../utils/Permissions';
+import { Link } from 'react-router-dom';
 
-export default function ShelfCard({ shelf, onDelete }) { // these 2 are props received
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [showModal, setShowModal] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
-  
-  const handleDelete = async () => { // This fills the 'deletedId' parameter in ProductsPage
-    try { 
-      setIsDeleting(true); // 1. set to true to lock the button
-      setErrorMsg(''); // Reset old errors before trying again
-      await API.delete(`/inventory/shelf/${shelf.id}`); 
-      toast.success(`Shelf #${shelf.id} successfully deleted!`); 
-      onDelete(shelf.id); 
-      setShowModal(false); 
-    } catch (error) {
-      console.error("Error deleting shelf:", error);
-      setErrorMsg('Failed to delete item. Please try again.');
-    } finally {
-      setIsDeleting(false); // always unlock the button whether succeed/failed
-    }
+// Color-code category badges so storage zones are easy to tell apart
+const CATEGORY_STYLES = {
+  PERISHABLE: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  NON_PERISHABLE: 'bg-slate-100 text-slate-700 border-slate-200',
+  FROZEN: 'bg-sky-50 text-sky-700 border-sky-200',
+  HAZMAT: 'bg-amber-50 text-amber-800 border-amber-200',
+};
+
+export default function ShelfCard({ shelf, canManage, onEditClick, onDeleteClick }) {
+  // Track whether the >3 product pills on this shelf card are expanded
+  const [isExpanded, setIsExpanded] = useState(false);
+
+  const current = Number(shelf.current_stock || 0);
+  const max = Number(shelf.max_shelf_capacity || 0);
+  const pctg = max > 0 ? Math.min(Math.round((current / max) * 100), 100) : 0;
+  const remaining = Math.max(0, max - current);
+
+  // Pick progress bar color based on how full the shelf is
+  const getBarColor = (p) => {
+    if (p >= 85) return 'bg-rose-500';   // Crowded / nearly full
+    if (p >= 50) return 'bg-amber-500';  // Moderate load
+    return 'bg-emerald-500';             // Plenty of space
   };
 
-  const handleCloseModal = () => {
-    setShowModal(false);
-    setErrorMsg(''); // Reset error when modal closes
-  };
+  // Only show active allocations with > 0 units (excludes soft-deleted 0-qty history)[cite: 1]
+  const activeItems = (shelf.product_allocations || []).filter(
+    (a) => a.quantity > 0 && !a.product_is_deleted
+  );
+  const visibleItems = isExpanded ? activeItems : activeItems.slice(0, 3);
 
   return (
-    <div className="p-4 rounded-lg border border-gray-200 bg-white text-gray-800 shadow-sm hover:shadow-lg transition-all">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div>
-          <strong className="text-base font-semibold text-gray-900">
-            #{shelf.id} - {shelf.category}
-          </strong>
-          <span className="text-sm ml-2">
-            — <span className="font-medium text-emerald-600">Capacity: {shelf.current_stock}/{shelf.max_shelf_capacity}</span>
+    <div className="bg-white border border-gray-200 rounded-xl p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between space-y-4">
+      {/* Top Row: Shelf ID + Category Badge */}
+      <div className="space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <Link
+              to={`/shelves/${shelf.id}`}
+              className="text-base font-bold text-gray-900 hover:text-indigo-600"
+            >
+              Shelf #{shelf.id}
+            </Link>
+            <p className="text-xs text-gray-500 mt-0.5">
+              {remaining} units free · {activeItems.length} active SKUs
+            </p>
+          </div>
+
+          <span
+            className={`px-2.5 py-0.5 text-[11px] font-semibold rounded-full border ${
+              CATEGORY_STYLES[shelf.category] || 'bg-gray-100 text-gray-700 border-gray-200'
+            }`}
+          >
+            {shelf.category}
           </span>
         </div>
-        
-        <div className="flex items-center gap-3 mt-2 sm:mt-0">
-          <Link to={`/shelves/${shelf.id}`}>
-            <button className="text-sm font-medium text-indigo-600 hover:text-indigo-700 transition-colors">
-              View Details
-            </button>
-          </Link>
 
-          {( isManager() || isSuperUser()) && (
-            <button 
-              onClick={() => setShowModal(true)} 
-              className="text-sm font-medium text-rose-600 hover:text-rose-700 transition-colors"
-            >
-              Delete
-            </button>
+        {/* Capacity Progress Bar */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-gray-500 font-medium">Capacity Load</span>
+            <span className="font-semibold text-gray-800">
+              {current} / {max} ({pctg}%)
+            </span>
+          </div>
+          <div className="w-full bg-gray-100 rounded-full h-2.5 overflow-hidden border border-gray-200/60">
+            <div
+              className={`h-full rounded-full transition-all ${getBarColor(pctg)}`}
+              style={{ width: `${pctg}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Active Product Pills (#id | qty) — same style as ProductTable */}
+        <div className="pt-1">
+          {activeItems.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {visibleItems.map((item) => (
+                <span
+                  key={item.id}
+                  title={item.product.name} // hover shows full product name
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-gray-700 rounded-full border"
+                >
+                  <span>#{item.product.name}</span>
+                  <span className="opacity-40">|</span>
+                  <span className="font-semibold">{item.quantity}</span>
+                </span>
+              ))}
+
+              {/* Expand/collapse button when shelf carries > 3 products */}
+              {activeItems.length > 3 && (
+                <button
+                  type="button"
+                  onClick={() => setIsExpanded((prev) => !prev)}
+                  className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-300 cursor-pointer"
+                >
+                  {isExpanded ? 'Show less' : `+${activeItems.length - 3} more`}
+                </button>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs italic text-gray-400">Empty shelf — ready for stock</p>
           )}
         </div>
       </div>
 
-      {/* Delete Confirmation Modal */}
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 text-gray-800 space-y-4">
-            <h3 className="text-lg font-bold text-gray-900">Confirm Deletion</h3>
-            <p className="text-sm text-gray-600">Are you sure you want to delete this shelf?</p>
-            
-            {errorMsg && (
-              <p className="text-xs text-rose-600 bg-rose-50 border border-rose-200 p-2.5 rounded-md">
-                {errorMsg}
-              </p>
-            )}
+      {/* Footer Actions */}
+      <div className="pt-3 border-t border-gray-100 flex items-center justify-between text-xs">
+        <Link
+          to={`/shelves/${shelf.id}`}
+          className="font-semibold text-indigo-600 hover:text-indigo-800"
+        >
+          Inspect Shelf ➔
+        </Link>
 
-            <div className="flex justify-end gap-3 pt-2">
-              <button 
-                onClick={handleCloseModal} 
-                disabled={isDeleting} /* stops user from clicking the button multiple times while an API request is running */
-                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button 
-                onClick={handleDelete} 
-                disabled={isDeleting} /* when click 'confirm' it returns true */
-                className="px-4 py-2 text-sm font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors disabled:opacity-50"
-              >
-                {isDeleting ? "Deleting..." : "Confirm"} {/* Button shows "Deleting..." & becomes disable until API call finished */}
-              </button>
-            </div>
+        {canManage && (
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onEditClick(shelf)}
+              className="font-medium text-gray-600 hover:text-gray-900 cursor-pointer"
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => onDeleteClick(shelf.id)}
+              className="font-medium text-rose-600 hover:text-rose-800 cursor-pointer"
+            >
+              Delete
+            </button>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
-
-
-
