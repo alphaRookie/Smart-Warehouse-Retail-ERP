@@ -47,7 +47,6 @@ export default function SalesForm({ onSuccess }) {
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-4 max-w-md">
-      <h3 className="text-lg font-bold text-gray-900">Record New Sale</h3>
 
       {errorMessage && (
         <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-3 rounded-lg">
@@ -65,10 +64,12 @@ export default function SalesForm({ onSuccess }) {
           className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
         >
           <option value="" disabled>-- Select a Product --</option>
-          {products.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} (ID: {p.id})
-            </option>
+          {products
+            .filter((p) => !p.is_deleted && !p.is_expired)
+            .map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} (ID: {p.id})
+              </option>
           ))}
         </select>
       </div>
