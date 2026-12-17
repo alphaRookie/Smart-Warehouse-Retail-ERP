@@ -3,6 +3,7 @@ import API from '../../../api/axios';
 import { Link, useNavigate } from 'react-router-dom';
 import AuthLayout from '../../../components/layout/AuthLayout';
 import toast from 'react-hot-toast';
+import { useSearchParams } from 'react-router-dom';
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -10,6 +11,9 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [formData, setFormData] = useState({ email: '', password: '', rememberMe: false });
+
+  const [searchParams] = useSearchParams();
+  const isExpired = searchParams.get('expired') === 'true';
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -70,6 +74,13 @@ export default function LoginPage() {
       onGoogleSuccess={handleGoogleSuccess}
       onGoogleError={() => console.log('Google Login Failed')}
     >
+      
+      {isExpired && (
+        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium mb-5">
+          Your session expired while you were away. Please log in again.
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} className="space-y-4">
         {errorMessage.length > 0 && (
           <ul className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-3 rounded-lg list-disc list-inside">
