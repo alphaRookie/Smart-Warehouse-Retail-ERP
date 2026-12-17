@@ -16,17 +16,19 @@ API.interceptors.request.use((config) => {
   return config;
 });
 
-// After every response: if the token is expired/invalid, log the user out
+// After every response: if the token is expired, missing, or invalid, kick the user out
 API.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 && localStorage.getItem('access_token')) {
-      // Clear all session data
+    const isAuthPage = window.location.pathname.startsWith('/login');
+
+    // Redirect on ANY 401 while inside the app (even if localStorage was wiped manually)
+    if (error.response?.status === 401 && !isAuthPage) {
       localStorage.removeItem('access_token');
       localStorage.removeItem('refresh_token');
       localStorage.removeItem('user');
-      
-      window.location.href = '/login'; // Force redirect to login page
+
+      window.location.href = '/login?expired=true'; // Force redirect to login page and show the expired session banner
     }
     return Promise.reject(error);
   }
