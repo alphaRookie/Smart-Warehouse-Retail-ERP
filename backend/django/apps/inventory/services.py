@@ -18,6 +18,14 @@ from inventory.analytics.services import invalidate_analytics_cache
 
 class ProductService(): 
     @staticmethod
+    def _sync_shelf_stock(shelf: Shelf):
+        # Sum actual ProductShelf rows so manual += or -= calculation wont drift out of sync (they suppose to represent same result)
+        total = shelf.product_allocations.aggregate(total=Sum("quantity"))["total"] or 0
+        shelf.current_stock = total
+        shelf.save(update_fields=["current_stock"])
+
+
+    @staticmethod
     def _increase_stock(product: Product, shelf_alloc): #auto-increase currect stock when new product added/patched
         for item in shelf_alloc: 
             shelf = item["shelf"]
@@ -42,8 +50,10 @@ class ProductService():
 
                 existing_link.quantity = qty # update value in ProductShelf table
                 existing_link.save()
-                
 
+            ProductService._sync_shelf_stock(shelf) # recompute true shelf stock from all ProductShelf rows
+
+                
     @staticmethod
     @transaction.atomic # if fails midways, must start over, dont let db to be inconsistent
     def save_product(*, product: Product | None=None, **kwargs):
@@ -86,9 +96,12 @@ class ProductService():
             if product.selling_price < product.unit_cost:
                 raise ValidationError("Selling price cannot be lower than unit cost (negative profit margin)")
             
-        # Validation 3
-        if product.expire_date and product.expire_date <= timezone.localdate():
-            raise ValidationError("Cannot add or update product with an expiration date in the past")
+        # Validation 3: only run past-date check if: create new prod, explicitly change the date
+        # need this so i can bypass when restoring deleted expired product
+        is_soft_deleting = kwargs.get("is_deleted") is True or product.is_deleted
+        if not is_soft_deleting and ("expire_date" in kwargs or product.pk is None):
+            if product.expire_date and product.expire_date <= timezone.localdate():
+                raise ValidationError("Cannot add or update product with an expiration date in the past")
         
         # Validation 4
         if shelf_alloc:
@@ -124,21 +137,23 @@ class ProductService():
     @staticmethod
     @transaction.atomic
     def delete_product(product: Product):
-
-        prod_shelf = product.shelf_allocations.all() # return queryset, not list of dict
+        prod_shelf = product.shelf_allocations.all()  # grab shelf allocations for this product (re)
         for item in prod_shelf:
-            # decrease obj in shelf table based on how much leftover product quantity
-            item.shelf.current_stock -= item.quantity 
+            # prevent going below 0 if shelf stock was already lower than allocation
+            if item.shelf.current_stock >= item.quantity:
+                item.shelf.current_stock -= item.quantity
+            else:
+                item.shelf.current_stock = 0
             item.shelf.save()
 
-            # Reset individual shelf allocation quantity to 0 AND save inside the loop
+            # zero out allocation quantity after draining shelf
             item.quantity = 0
             item.save()
 
-        # ensure the quantity will set to 0 when gets deleted
-        product.quantity = 0
+            ProductService._sync_shelf_stock(item.shelf) # recompute true shelf stock from all ProductShelf rows
 
-        product.is_deleted = True # mark with soft delete
+        product.quantity = 0  # clear total product quantity on delete
+        product.is_deleted = True  # soft-delete flag
         product.save()
         return product
 
@@ -194,6 +209,7 @@ class SalesService():
 
             alloc.shelf.save()
             alloc.save()
+            ProductService._sync_shelf_stock(alloc.shelf) # recompute true shelf stock from all ProductShelf rows
             print(f"Shelf ID {alloc.shelf.id} remaining stock for product: {alloc.quantity}") #show result in terminal for debugging
 
         sales.product.quantity -= sales.quantity_sold # decrease total quantity of a product (generally, not divided by shelves)
@@ -507,8 +523,7 @@ class SpoilageCheckService():
                         risk_level = SpoilageCheck.Level.WARNING
 
                     msg_text = (
-                        f"Spoilage Risk Alert! '{prod.name}' expires in {prod.shelf_life} days, "
-                        f"Current stock is {stock_left}, but predicted demand is only {raw_predicted_demand}. Estimated waste: {int(spoilage_risk)} units."
+                        f"Expires in {prod.shelf_life}d · Stock: {stock_left} vs. Demand: {raw_predicted_demand} (~{int(spoilage_risk)} units at risk)"
                     )
 
                     # Append to SpoilageCheck history model
