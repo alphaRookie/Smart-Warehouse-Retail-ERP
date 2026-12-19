@@ -8,6 +8,7 @@ from .services import (
     get_kpis_summary, get_sales_trends,
     get_inventory_health,
     get_sales_perf,
+    get_product_segmentation,
 )
 
 
@@ -94,3 +95,12 @@ class SalesPerformanceAnalyticsAPIView(APIView):
             return Response({"detail": error}, status=status.HTTP_400_BAD_REQUEST)
         return Response(get_sales_perf(filters), status=status.HTTP_200_OK)
 
+
+class ProductClustersAnalyticsAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        filters, error = _extract_filters(request, default_days=30) # validate filters then return 4 K-Means product clusters + action hints
+        if error:
+            return Response({"detail": error}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(get_product_segmentation(filters), status=status.HTTP_200_OK)

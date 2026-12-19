@@ -440,6 +440,205 @@ def get_sales_perf(filters: dict | None = None) -> dict:
     return result
 
 
+# ---------- K-Means Product Strategy Clusters ----------
+def get_product_segmentation(filters: dict | None = None) -> dict:
+    """Cluster every active product by Units Sold (X) vs Net Profit (Y) into 4 strategy tribes."""
+    filters = filters or {}
+    key = _cache_key("product_clusters", filters)
+    if (cached := cache.get(key)) is not None:
+        return cached
+
+    start_dt, end_dt, start_d, end_d = _resolve_date_range(filters, default_days=30)
+
+    # grab active catalog products first so 0-sale products still show up in "Dead Weight"
+    products_qs = Product.objects.filter(is_deleted=False)
+    if filters.get("product_id"):
+        products_qs = products_qs.filter(id=filters["product_id"])
+    if filters.get("weather_type"):
+        products_qs = products_qs.filter(type=filters["weather_type"])
+    if filters.get("category"):
+        products_qs = products_qs.filter(shelves__category=filters["category"]).distinct()
+
+    # sum units sold, revenue, and net profit per product inside the chosen date window
+    sales_qs = _apply_sales_filters(
+        Sales.objects.filter(created_at__range=(start_dt, end_dt)),
+        filters,
+    )
+    sales_map = {
+        row["product_id"]: row
+        for row in sales_qs.values("product_id").annotate(
+            units_sold=Coalesce(Sum("quantity_sold"), 0),
+            revenue=Coalesce(Sum("total_revenue"), Decimal("0.00")),
+            profit=Coalesce(
+                Sum(
+                    ExpressionWrapper(
+                        F("total_revenue") - (F("product__unit_cost") * F("quantity_sold")),
+                        output_field=DecimalField(max_digits=12, decimal_places=2),
+                    )
+                ),
+                Decimal("0.00"),
+            ),
+        )
+    }
+
+    raw_items = []
+    for p in products_qs.order_by("id"):
+        s = sales_map.get(p.id, {})
+        units = int(s.get("units_sold", 0))
+        rev = float(s.get("revenue", 0.0))
+        profit = float(s.get("profit", 0.0))
+        margin = round((profit / rev) * 100, 1) if rev > 0 else 0.0
+
+        raw_items.append(
+            {
+                "product_id": p.id,
+                "name": p.name,
+                "weather_type": p.type,
+                "current_stock": p.quantity,
+                "units_sold": units,
+                "total_revenue": round(rev, 2),
+                "total_profit": round(profit, 2),
+                "profit_margin_pct": margin,
+            }
+        )
+
+    if not raw_items:
+        result = {
+            "start_date": start_d.isoformat(),
+            "end_date": end_d.isoformat(),
+            "cluster_summary": [],
+            "product_dots": [],
+        }
+        cache.set(key, result, timeout=CACHE_TTL)
+        return result
+
+    # --- Inline 2D K-Means clustering on (units_sold, total_profit) ---
+    points = [(item["units_sold"], item["total_profit"]) for item in raw_items]
+    n = len(points)
+    k = 4
+    max_iter = 25
+
+    if n < k:
+        # fallback when fewer than 4 products exist: split by median X and median Y
+        xs = sorted(p[0] for p in points)
+        ys = sorted(p[1] for p in points)
+        med_x = xs[n // 2]
+        med_y = ys[n // 2]
+        cluster_ids = [
+            (1 if x >= med_x else 0) + (2 if y >= med_y else 0)
+            for x, y in points
+        ]
+    else:
+        # Z-score scale X (units) and Y (profit $) so big dollar figures don't overpower unit counts
+        mean_x = sum(p[0] for p in points) / n
+        mean_y = sum(p[1] for p in points) / n
+        std_x = math.sqrt(sum((p[0] - mean_x) ** 2 for p in points) / n) or 1.0
+        std_y = math.sqrt(sum((p[1] - mean_y) ** 2 for p in points) / n) or 1.0
+        norm_pts = [((p[0] - mean_x) / std_x, (p[1] - mean_y) / std_y) for p in points]
+
+        # start with 4 corner centroids (Low/Low, High/Low, Low/High, High/High) for consistent results
+        centroids = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+        cluster_ids = [0] * n
+
+        # repeat assign-to-nearest-center -> move-center-to-average until dots stop switching groups
+        for _ in range(max_iter):
+            changed = False
+            for i, (px, py) in enumerate(norm_pts):
+                best_c = min(
+                    range(k),
+                    key=lambda c: (px - centroids[c][0]) ** 2 + (py - centroids[c][1]) ** 2,
+                )
+                if cluster_ids[i] != best_c:
+                    cluster_ids[i] = best_c
+                    changed = True
+
+            if not changed:
+                break
+
+            for c in range(k):
+                members = [norm_pts[i] for i in range(n) if cluster_ids[i] == c]
+                if members:
+                    centroids[c] = (
+                        sum(m[0] for m in members) / len(members),
+                        sum(m[1] for m in members) / len(members),
+                    )
+
+    # compute catalog averages so each cluster center gets an actionable business label
+    avg_units = sum(item["units_sold"] for item in raw_items) / len(raw_items)
+    avg_profit = sum(item["total_profit"] for item in raw_items) / len(raw_items)
+
+    # map each raw cluster_id -> strategy tribe, and merge if two clusters fall into the same quadrant
+    cid_to_label = {}
+    summary_by_label = {}
+
+    for cid in range(4):
+        members = [raw_items[i] for i in range(len(raw_items)) if cluster_ids[i] == cid]
+        if not members:
+            continue
+        c_units = sum(m["units_sold"] for m in members) / len(members)
+        c_profit = sum(m["total_profit"] for m in members) / len(members)
+
+        high_vol = c_units >= avg_units
+        high_prof = c_profit >= avg_profit
+
+        if high_vol and high_prof:
+            label = "Star Winners"
+            hint = "High demand & high profit — protect stock and keep prime shelf spots"
+        elif high_vol and not high_prof:
+            label = "Traffic Drivers"
+            hint = "Sells fast at thin margins — bundle with higher-margin items"
+        elif not high_vol and high_prof:
+            label = "Niche Gems"
+            hint = "Strong profit per sale — boost visibility to grow volume"
+        else:
+            label = "Dead Weight"
+            hint = "Low volume & weak profit — reduce reorder quantities or discount"
+
+        cid_to_label[cid] = (label, hint)
+
+        # merge stats under the same label so the frontend legend never shows duplicate tribe names
+        if label not in summary_by_label:
+            summary_by_label[label] = {
+                "label": label,
+                "action_hint": hint,
+                "count": 0,
+                "_sum_units": 0.0,
+                "_sum_profit": 0.0,
+            }
+        summary_by_label[label]["count"] += len(members)
+        summary_by_label[label]["_sum_units"] += sum(m["units_sold"] for m in members)
+        summary_by_label[label]["_sum_profit"] += sum(m["total_profit"] for m in members)
+
+    # finalize clean averages per strategy tribe
+    cluster_summary = [
+        {
+            "label": info["label"],
+            "action_hint": info["action_hint"],
+            "count": info["count"],
+            "avg_units": round(info["_sum_units"] / info["count"], 1),
+            "avg_profit": round(info["_sum_profit"] / info["count"], 2),
+        }
+        for info in summary_by_label.values()
+    ]
+
+    # attach tribe label & action hint to every product dot
+    for idx, item in enumerate(raw_items):
+        label, hint = cid_to_label[cluster_ids[idx]]
+        item["cluster_label"] = label
+        item["action_hint"] = hint
+
+    result = {
+        "start_date": start_d.isoformat(),
+        "end_date": end_d.isoformat(),
+        "avg_units_threshold": round(avg_units, 1),
+        "avg_profit_threshold": round(avg_profit, 2),
+        "cluster_summary": cluster_summary,
+        "product_dots": raw_items,
+    }
+
+    cache.set(key, result, timeout=CACHE_TTL)
+    return result
+
 
 def invalidate_analytics_cache() -> None:
     """Clear cached analytics in Redis when new sales or predictions are saved."""
