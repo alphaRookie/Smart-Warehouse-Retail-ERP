@@ -1,8 +1,9 @@
+import math
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from django.core.cache import cache
 from django.db.models import Sum, Count, F, Q, ExpressionWrapper, DecimalField, Subquery, OuterRef, IntegerField
-from django.db.models.functions import TruncDate, Coalesce
+from django.db.models.functions import TruncDate, Coalesce, ExtractHour, ExtractWeekDay
 from django.utils import timezone
 from django_redis import get_redis_connection
 
@@ -337,6 +338,102 @@ def get_inventory_health(filters: dict | None = None) -> dict:
         "top_products": top_products,
         "dead_stock": dead_stock,
         "shelf_utilization": shelf_utilization,
+    }
+
+    cache.set(key, result, timeout=CACHE_TTL)
+    return result
+
+
+# ---------- Hourly Rush Heatmap & Daily Bar Curve ----------
+HOURS_24 = list(range(24))  # 0..23 so frontend can slice custom shift hours or show full 24H
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def get_sales_perf(filters: dict | None = None) -> dict:
+    """Build 1-hour Day x Hour rush heatmap with top products per hour."""
+    filters = filters or {}
+    # bump cache prefix so old Redis payloads containing order_dots are ignored
+    key = _cache_key("sales_timing_heatmap", filters)
+    if (cached := cache.get(key)) is not None:
+        return cached
+
+    start_dt, end_dt, start_d, end_d = _resolve_date_range(filters, default_days=30)
+
+    sales_qs = _apply_sales_filters(
+        Sales.objects.filter(created_at__range=(start_dt, end_dt)),
+        filters,
+    )
+
+    # 1. group sales by weekday, exact hour (0..23), and product in one DB query
+    raw_slots = (
+        sales_qs.annotate(
+            weekday=ExtractWeekDay("created_at"),
+            hour=ExtractHour("created_at"),
+        )
+        .values("weekday", "hour", "product_id", "product__name")
+        .annotate(
+            units=Coalesce(Sum("quantity_sold"), 0),
+            revenue=Coalesce(Sum("total_revenue"), Decimal("0.00")),
+            orders=Count("id"),
+        )
+    )
+
+    # buckets to accumulate heatmap square totals and per-hour product leaderboards
+    grid_totals = {}    # {(day_idx, hour): {"units": int, "revenue": float, "orders": int}}
+    slot_products = {}  # {"day_idx-hour": {prod_id: {"name": str, "units_sold": int, "revenue": float}}}
+
+    for row in raw_slots:
+        day_idx = (row["weekday"] - 2) % 7  # shift Django Sunday=1..Saturday=7 into 0=Mon..6=Sun
+        hour = int(row["hour"])             # 0..23
+        slot_key = f"{day_idx}-{hour}"
+
+        # add units & revenue into this exact Day x Hour square
+        cell = grid_totals.setdefault((day_idx, hour), {"units": 0, "revenue": 0.0, "orders": 0})
+        cell["units"] += row["units"]
+        cell["revenue"] += float(row["revenue"])
+        cell["orders"] += row["orders"]
+
+        # track which products sold inside this exact Day x Hour slot
+        prod_map = slot_products.setdefault(slot_key, {})
+        p_entry = prod_map.setdefault(
+            row["product_id"],
+            {"product_id": row["product_id"], "name": row["product__name"], "units_sold": 0, "revenue": 0.0},
+        )
+        p_entry["units_sold"] += row["units"]
+        p_entry["revenue"] += float(row["revenue"])
+
+    # build all 168 squares (7 days x 24 hours) so empty hours still render cleanly as 0
+    heatmap_matrix = []
+    for day_idx, day_name in enumerate(DAY_NAMES):
+        for hour in HOURS_24:
+            stats = grid_totals.get((day_idx, hour), {"units": 0, "revenue": 0.0, "orders": 0})
+            heatmap_matrix.append(
+                {
+                    "slot_key": f"{day_idx}-{hour}",
+                    "day_idx": day_idx,
+                    "day_name": day_name,
+                    "hour": hour,
+                    "hour_label": f"{hour:02d}:00",
+                    "units_sold": stats["units"],
+                    "revenue": round(stats["revenue"], 2),
+                    "order_count": stats["orders"],
+                }
+            )
+
+    # keep top 5 products per Day x Hour slot so clicking any square shows rush drivers instantly
+    top_products_by_slot = {
+        s_key: sorted(prods.values(), key=lambda x: x["units_sold"], reverse=True)[:5]
+        for s_key, prods in slot_products.items()
+    }
+
+    # return only heatmap fields needed by SalesPerformance (order_dots & outlier math removed)
+    result = {
+        "start_date": start_d.isoformat(),
+        "end_date": end_d.isoformat(),
+        "hours": HOURS_24,
+        "day_names": DAY_NAMES,
+        "heatmap_matrix": heatmap_matrix,
+        "top_products_by_slot": top_products_by_slot,
     }
 
     cache.set(key, result, timeout=CACHE_TTL)

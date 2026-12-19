@@ -5,9 +5,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .services import (
-    get_kpis_summary,
-    get_sales_trends,
+    get_kpis_summary, get_sales_trends,
     get_inventory_health,
+    get_sales_perf,
 )
 
 
@@ -83,3 +83,14 @@ class InventoryHealthAnalyticsAPIView(APIView):
         if error:
             return Response({"detail": error}, status=status.HTTP_400_BAD_REQUEST)
         return Response(get_inventory_health(filters), status=status.HTTP_200_OK)
+
+
+class SalesPerformanceAnalyticsAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        filters, error = _extract_filters(request, default_days=30) # validate date/category/weather query params first; return 400 early if invalid
+        if error:
+            return Response({"detail": error}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(get_sales_perf(filters), status=status.HTTP_200_OK)
+
