@@ -16,10 +16,8 @@ import SaleDetailPage from './pages/sales/SaleDetailPage';
 
 import OrderPredForecast from './pages/orderpred/OrderPredForecast';
 import OrderPredHistory from './pages/orderpred/OrderPredHistory';
-import OrderPredHistoryDetail from './pages/orderpred/OrderPredHistoryDetail';
 
 import SpoilCheckPage from './pages/spoilcheck/SpoilCheckPages';
-import SpoilCheckDetailPage from './pages/spoilcheck/SpoilCheckDetailPage';
 
 import TaskScheduler from './pages/settings/TaskScheduler';
 import DisplayNotif from './pages/settings/Notification';
@@ -31,6 +29,8 @@ import ProfilePage from './pages/settings/Profile';
 
 import FinancialAnalytic from './pages/analytics/FinancialAnalytic';
 import InventoryHealth from './pages/analytics/InventoryHealth';
+import SalesPerformanceAnalytic from './pages/analytics/SalesPerformance';
+import ProductSegmentationAnalytic from './pages/analytics/ProductSegmentation';
 
 
 export default function App() {
@@ -68,12 +68,12 @@ export default function App() {
             <Route element={<RoleProtectedRoute allowedGroups={['Manager']} />}>
               <Route path="/orderpred/forecast" element={<OrderPredForecast />} />
               <Route path="/orderpred/history" element={<OrderPredHistory />} />
-              <Route path="/orderpred/history/:id" element={<OrderPredHistoryDetail />} />
               <Route path="/spoilage" element={<SpoilCheckPage />} />
-              <Route path="/spoilage/:id" element={<SpoilCheckDetailPage />} />
               <Route path="/scheduler" element={<TaskScheduler />} />
               <Route path="/analytic/financial" element={<FinancialAnalytic />} />
               <Route path="/analytic/inventory-health" element={<InventoryHealth />} />
+              <Route path="/analytic/sales-perf" element={<SalesPerformanceAnalytic />} />
+              <Route path="/analytic/product-segment" element={<ProductSegmentationAnalytic />} />
             </Route>
 
           </Route>
