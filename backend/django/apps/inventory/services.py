@@ -130,6 +130,7 @@ class ProductService():
         product.save()
 
         ProductService._increase_stock(product=product, shelf_alloc=shelf_alloc)
+        invalidate_analytics_cache()  # clear stale Redis cache after product/allocation changes
             
         return product
     
@@ -155,6 +156,8 @@ class ProductService():
         product.quantity = 0  # clear total product quantity on delete
         product.is_deleted = True  # soft-delete flag
         product.save()
+
+        invalidate_analytics_cache()  # drop deleted product from cached dead-stock & shelf charts
         return product
 
 
@@ -174,6 +177,7 @@ class ShelfService():
             raise ValidationError(f"Cannot change the max capacity to be lower than current stock ({shelf.current_stock})")
 
         shelf.save() # commit to DB
+        invalidate_analytics_cache()  # refresh cached shelf utilization after capacity/category edits
         return shelf
 
 
