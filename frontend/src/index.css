@@ -1,1 +1,199 @@
 @import "tailwindcss";
+
+/* single source of truth for light-mode colors, borders, and radii */
+:root {
+  color-scheme: light;
+  --page-ground: #f4f3f0;
+  --alt-ground: #ebeae8;
+  --surface: #ebeae8;
+  --workspace-bg: #faf9f7;
+  --text-primary: #000000;
+  --text-secondary: #363636;
+  --text-muted: #4f4e4e;
+  --inverse-ground: #141314;
+  --inverse-text: #fcfcfd;
+  --action-fill: #c7ff2e;
+  --action-label: #040404;
+  --hairline: #d5d4d2;
+  --border-clear: #c8c6c3;
+}
+
+/* override the exact same token names for dark mode so every component flips automatically */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --page-ground: #111211;
+  --alt-ground: #1e1e21;
+  --surface: #222226;
+  --workspace-bg: #10120f;
+  --text-primary: #f4f3f0;
+  --text-secondary: #dedcd9;
+  --text-muted: #bcbbc2;
+  --inverse-ground: #f4f3f0;
+  --inverse-text: #111112;
+  --action-fill: #c7ff2e;
+  --action-label: #040404;
+  --hairline: #48484f;
+  --border-clear: #606068;
+}
+
+body {
+  font-family: 'Geist', Arial, sans-serif;
+  background-color: var(--page-ground);
+  color: var(--text-primary);
+}
+
+/* reusable UI recipes so border thickness, radius, and fills stay consistent across every page */
+@layer components {
+  /* Main workspace & table outer containers */
+  .erp-panel {
+    background-color: var(--workspace-bg);
+    border: 1.5px solid var(--border-clear);
+    border-radius: 20px;
+  }
+
+  /* Recessed filter bars, KPI outer shells, and table headers */
+  .erp-surface {
+    background-color: var(--surface);
+    border: 1.5px solid var(--border-clear);
+    border-radius: 14px;
+  }
+
+  /* Inset KPI wells and elevated inner cards */
+  .erp-well {
+    background-color: var(--workspace-bg);
+    border: 1.5px solid var(--border-clear);
+    border-radius: 10px;
+  }
+
+  /* Compact 34px inputs & select dropdowns */
+  .erp-input {
+    height: 34px;
+    padding-inline: 0.75rem;
+    font-size: 0.8125rem;
+    background-color: var(--workspace-bg);
+    border: 1.5px solid var(--border-clear);
+    border-radius: 7px;
+    color: var(--text-primary);
+  }
+  .erp-input:focus {
+    outline: none;
+    border-color: var(--text-primary);
+  }
+
+  /* Primary acid-lime CTA button */
+  .erp-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    height: 34px;
+    padding-inline: 0.875rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    background-color: var(--action-fill);
+    color: var(--action-label);
+    border: 1.5px solid var(--inverse-ground);
+    border-radius: 7px;
+    cursor: pointer;
+  }
+  
+
+  /* Secondary outlined button */
+  .erp-btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    height: 34px;
+    padding-inline: 0.875rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    background-color: var(--workspace-bg);
+    color: var(--text-primary);
+    border: 1.5px solid var(--border-clear);
+    border-radius: 7px;
+    cursor: pointer;
+  }
+  .erp-btn-secondary:hover {
+    background-color: var(--surface);
+  }
+
+  /* Danger / soft-delete actions (replaces repeated bg-[#FCEEF0] text-[#BB3544] ...) */
+  .erp-btn-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    border-radius: 8px;
+    border: 0;
+    background: #BB3544;
+    color: #fff;
+    cursor: pointer;
+    transition: background-color 0.15s ease, opacity 0.15s ease;
+  }
+  .erp-btn-danger:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+  .erp-btn-danger:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  
+  /* Make button smaller (inverse pill) */
+  .erp-btn-sm {
+    height: auto;
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 8px;
+  }
+  
+  /* Subtle ghost/link action */
+  .erp-btn-ghost {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+  }
+  .erp-btn-ghost:hover {
+    color: var(--text-primary);
+  }
+
+  /* Automatically switch color (black in light mode, white in dark mode) */
+  .erp-btn-inverse {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  height: 34px;
+  padding-inline: 0.875rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  background-color: var(--inverse-ground);
+  color: var(--inverse-text);
+  border: 1.5px solid var(--inverse-ground);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.erp-btn-inverse:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.erp-btn-inverse:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+}
+
+/* Reserve scrollbar track width so locking body scroll on modal open doesn't jump the layout */
+html {
+  scrollbar-gutter: stable;
+}
+
+/* fade between before/after page screenshots */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 0ms;
+  }
+}
