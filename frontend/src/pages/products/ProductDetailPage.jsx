@@ -4,11 +4,22 @@ import API from '../../api/axios';
 import ProductForm from '../../components/products/ProductForm';
 import { isManager, isSuperUser } from '../../utils/Permissions';
 
-// Map backend weather enum to human-readable label & badge colors
-const WEATHER_BADGE = {
-  HEAT_BOOST: { label: 'Heat-Responsive', style: 'bg-orange-100 text-orange-800' },
-  COLD_BOOST: { label: 'Cold-Responsive', style: 'bg-sky-100 text-sky-800' },
-  WEATHER_NEUTRAL: { label: 'All-Weather', style: 'bg-slate-100 text-slate-700' },
+// Map backend weather enum to human-readable label (aligned with ProductsPage)
+const WEATHER_LABEL = {
+  HEAT_BOOST: 'Heat-Responsive',
+  COLD_BOOST: 'Cold-Responsive',
+  WEATHER_NEUTRAL: 'Weather-Neutral',
+};
+
+// deterministic golden-ratio hue hashing so each shelf ID keeps a distinct pill color
+const getShelfPillStyle = (shelfId) => {
+  const hue = Math.round(((Number(shelfId) * 0.618033988749895) % 1) * 360);
+  const tier = Number(shelfId) % 3;
+  return {
+    backgroundColor: `hsl(${hue}, ${[85, 72, 95][tier]}%, ${[93, 89, 96][tier]}%)`,
+    color: `hsl(${hue}, 75%, 24%)`,
+    borderColor: `hsl(${hue}, 60%, 76%)`,
+  };
 };
 
 export default function ProductDetailPage() {
@@ -19,7 +30,7 @@ export default function ProductDetailPage() {
 
   const canEdit = isManager() || isSuperUser();
 
-  // Fetch single product details (ProductForm now self-fetches shelves when opened)
+  // Fetch single product details (ProductForm self-fetches shelves when opened)
   const fetchProduct = useCallback(async () => {
     setLoading(true);
     try {
@@ -43,181 +54,216 @@ export default function ProductDetailPage() {
   };
 
   if (loading) {
-    return <div className="p-6 text-gray-500 font-medium">Loading product details...</div>;
+    return (
+      <div className="py-12 text-center text-sm text-[var(--text-muted)]">
+        Loading product details...
+      </div>
+    );
   }
   if (!product) {
-    return <div className="p-6 text-rose-600 font-medium">Product not found.</div>;
+    return (
+      <div className="py-12 text-center text-sm font-medium text-[#BB3544]">
+        Product not found.
+      </div>
+    );
   }
 
-  // Compute unit profit and profit margin % on the fly
+  // Compute unit profit and gross margin % on the fly (guard against $0 selling price)
   const unitCost = Number(product.unit_cost || 0);
   const sellingPrice = Number(product.selling_price || 0);
   const unitProfit = sellingPrice - unitCost;
   const marginPct = sellingPrice > 0 ? ((unitProfit / sellingPrice) * 100).toFixed(1) : '0.0';
 
-  const weatherInfo = WEATHER_BADGE[product.type] || {
-    label: product.type,
-    style: 'bg-gray-100 text-gray-700',
-  };
-
+  const weatherText = WEATHER_LABEL[product.type] || product.type;
   const isExpiringSoon = !product.is_expired && product.shelf_life <= 7;
+  const allocations = product.shelf_allocations || [];
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-4xl mx-auto space-y-5">
       {/* Top Breadcrumb Navigation */}
       <div className="flex items-center justify-between">
         <Link
           to="/products"
-          className="inline-flex items-center text-sm font-medium text-indigo-600 hover:text-indigo-800 transition-colors"
+          className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
         >
-          く Back to Product List
-        </Link>
-        <span className="text-xs font-mono text-gray-400">SKU ID: #{product.id}</span>
-      </div>
-
-      {/* Main Header Card */}
-      <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-bold text-gray-900">{product.name}</h1>
-
-            {/* Weather Behavior Badge */}
-            <span className={`px-2.5 py-0.5 text-xs font-semibold rounded-full ${weatherInfo.style}`}>
-              {weatherInfo.label}
-            </span>
-
-            {/* Freshness Status Badge */}
-            <span
-              className={`px-2.5 py-0.5 text-xs font-semibold rounded-full ${
-                product.is_expired
-                  ? 'bg-rose-100 text-rose-800'
-                  : isExpiringSoon
-                  ? 'bg-amber-100 text-amber-800'
-                  : 'bg-emerald-100 text-emerald-800'
-              }`}
-            >
-              {product.is_expired
-                ? 'Expired'
-                : isExpiringSoon
-                ? `Expiring Soon (${product.shelf_life}d)`
-                : 'Fresh / Active'}
-            </span>
-
-            {product.is_deleted && (
-              <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-gray-200 text-gray-700">
-                Archived
-              </span>
-            )}
-          </div>
-
-          <p className="text-sm text-gray-500">
-            Expiration Date: <span className="font-medium text-gray-800">{product.expire_date}</span>
-          </p>
-        </div>
-
-        {/* Toggle Edit Mode Button (Managers & Superusers only) */}
-        {canEdit && (
-          <button
-            type="button"
-            onClick={() => setIsEditing((prev) => !prev)}
-            className={`px-4 py-2 text-sm font-semibold rounded-lg transition-colors self-start sm:self-auto ${
-              isEditing
-                ? 'bg-gray-100 hover:bg-gray-200 text-gray-800 border border-gray-300'
-                : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'
-            }`}
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            fill="none"
+            viewBox="0 0 24 24"
+            strokeWidth={1.65}
+            stroke="currentColor"
+            className="w-[15px] h-[15px]"
           >
-            {isEditing ? 'Cancel Edit' : 'Edit Product'}
-          </button>
-        )}
+            <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+          </svg>
+          Back to Products
+        </Link>
+        <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)] tabular-nums">
+          SKU #{product.id}
+        </span>
       </div>
 
-      {/* Edit Mode vs Read-Only Inspector */}
-      {isEditing && canEdit ? (
-        <div className="bg-white border-2 border-indigo-500 rounded-xl p-6 shadow-md">
-          <ProductForm initialData={product} onSuccess={handleUpdateSuccess} />
-        </div>
-      ) : (
-        <>
-          {/* 4-Card Financial & Stock KPI Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
-              <p className="text-xs font-semibold uppercase text-gray-400">Selling Price</p>
-              <p className="text-2xl font-bold text-gray-900 mt-1">${sellingPrice.toFixed(2)}</p>
-              <p className="text-xs text-gray-500 mt-1">Cost: ${unitCost.toFixed(2)}</p>
-            </div>
+      {/* single unified .erp-panel sheet so header, metrics, and shelves share borders without fragmented mini-cards */}
+      <div className="erp-panel overflow-hidden">
+        {/* Section 1: Header & Primary Action */}
+        <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b-[1.5px] border-[var(--border-clear)]">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-[24px] font-semibold tracking-[-0.8px] text-[var(--text-primary)]">
+                {product.name}
+              </h1>
 
-            <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
-              <p className="text-xs font-semibold uppercase text-gray-400">Profit Margin</p>
-              <p className={`text-2xl font-bold mt-1 ${unitProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                {marginPct}%
-              </p>
-              <p className="text-xs text-gray-500 mt-1">${unitProfit.toFixed(2)} / unit</p>
-            </div>
+              {/* Weather Behavior Pill */}
+              <span className="px-2.5 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--surface)] text-[var(--text-secondary)] border border-[var(--border-clear)]">
+                {weatherText}
+              </span>
 
-            <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
-              <p className="text-xs font-semibold uppercase text-gray-400">Total Stock</p>
-              <p className="text-2xl font-bold text-indigo-600 mt-1">{product.quantity}</p>
-              <p className="text-xs text-gray-500 mt-1">
-                Across {product.shelf_allocations?.length || 0} shelf(s)
-              </p>
-            </div>
-
-            <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
-              <p className="text-xs font-semibold uppercase text-gray-400">Shelf Life</p>
-              <p
-                className={`text-2xl font-bold mt-1 ${
-                  product.is_expired
-                    ? 'text-rose-600'
-                    : isExpiringSoon
-                    ? 'text-amber-600'
-                    : 'text-gray-900'
-                }`}
-              >
-                {product.shelf_life} days
-              </p>
-              <p className="text-xs text-gray-500 mt-1">Until {product.expire_date}</p>
+              {product.is_deleted && (
+                <span className="px-2.5 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--surface)] text-[var(--text-muted)] border border-[var(--border-clear)]">
+                  Archived
+                </span>
+              )}
             </div>
           </div>
 
-          {/* Shelf Allocations Breakdown Card */}
-          <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h2 className="text-base font-semibold text-gray-900">Shelf Allocations</h2>
-                <p className="text-xs text-gray-500">
-                  Sales drain stock sequentially starting from the lowest shelf ID
+          {/* Toggle Edit Mode Button using .erp-btn-* recipes */}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setIsEditing((prev) => !prev)}
+              className={`${
+                isEditing ? 'erp-btn-secondary' : 'erp-btn-primary'
+              } self-start sm:self-auto`}
+            >
+              {isEditing ? 'Cancel Edit' : 'Edit Product'}
+            </button>
+          )}
+        </div>
+
+        {/* Conditional Body: Inline Edit Form OR Unified Read-Only Ledger */}
+        {isEditing && canEdit ? (
+          <div className="p-5 sm:p-6 bg-[var(--surface)]/40">
+            <ProductForm initialData={product} onSuccess={handleUpdateSuccess} />
+          </div>
+        ) : (
+          <>
+            {/* Section 2: Flat 4-Column Metric Strip separated by hairlines */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--hairline)] border-b-[1.5px] border-[var(--border-clear)]">
+              <div className="p-5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                  Selling Price
+                </p>
+                <p className="text-[24px] font-semibold tracking-[-0.6px] text-[var(--text-primary)] mt-1 tabular-nums">
+                  ${sellingPrice.toFixed(2)}
+                </p>
+                <p className="text-[12px] text-[var(--text-muted)] mt-1 tabular-nums">
+                  Unit Cost: ${unitCost.toFixed(2)}
                 </p>
               </div>
-              <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700">
-                {product.shelf_allocations?.length || 0} assigned
-              </span>
+
+              <div className="p-5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                  Profit Margin
+                </p>
+                <p
+                  className={`text-[24px] font-semibold tracking-[-0.6px] mt-1 tabular-nums ${
+                    unitProfit >= 0 ? 'text-[#1e905e]' : 'text-[#BB3544]'
+                  }`}
+                >
+                  {marginPct}%
+                </p>
+                <p className="text-[12px] text-[var(--text-muted)] mt-1 tabular-nums">
+                  ${unitProfit.toFixed(2)} / unit
+                </p>
+              </div>
+
+              <div className="p-5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                  Total Stock
+                </p>
+                <p className="text-[24px] font-semibold tracking-[-0.6px] text-[var(--text-primary)] mt-1 tabular-nums">
+                  {product.quantity}
+                </p>
+                <p className="text-[12px] text-[var(--text-muted)] mt-1 tabular-nums">
+                  Across {allocations.length} {allocations.length === 1 ? 'shelf' : 'shelves'}
+                </p>
+              </div>
+
+              <div className="p-5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                  Shelf Life
+                </p>
+                <p
+                  className={`text-[24px] font-semibold tracking-[-0.6px] mt-1 tabular-nums ${
+                    product.is_expired
+                      ? 'text-[#BB3544]'
+                      : isExpiringSoon
+                      ? 'text-[#af7510]'
+                      : 'text-[var(--text-primary)]'
+                  }`}
+                >
+                  {product.shelf_life}d
+                </p>
+                <p className="text-[12px] text-[var(--text-muted)] mt-1 tabular-nums">
+                  Until {product.expire_date}
+                </p>
+              </div>
             </div>
 
-            {product.shelf_allocations?.length > 0 ? (
-              <div className="divide-y divide-gray-100 border border-gray-200 rounded-lg overflow-hidden">
-                {product.shelf_allocations.map((alloc) => (
-                  <div
-                    key={alloc.shelf}
-                    className="p-3.5 bg-gray-50/70 hover:bg-gray-50 flex items-center justify-between text-sm transition-colors"
-                  >
-                    <Link
-                      to={`/shelves/${alloc.shelf}`}
-                      className="font-medium text-indigo-600 hover:text-indigo-800"
+            {/* Section 3: Shelf Allocations Ledger */}
+            <div>
+              <div className="px-5 sm:px-6 py-3.5 bg-[var(--surface)] border-b-[1.5px] border-[var(--border-clear)] flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                    Shelf Allocations
+                  </h2>
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    Sales drain stock sequentially starting from the lowest shelf ID
+                  </p>
+                </div>
+                <span className="px-2.5 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--workspace-bg)] text-[var(--text-secondary)] border border-[var(--border-clear)] tabular-nums">
+                  {allocations.length} assigned
+                </span>
+              </div>
+
+              {allocations.length > 0 ? (
+                <div className="divide-y divide-[var(--hairline)]">
+                  {allocations.map((alloc) => (
+                    <div
+                      key={alloc.shelf}
+                      className="px-5 sm:px-6 py-3.5 flex items-center justify-between text-[13.5px] hover:bg-[var(--surface)]/60 transition-colors"
                     >
-                      Shelf #{alloc.shelf} →
-                    </Link>
-                    <span className="font-bold text-gray-900">{alloc.quantity} units</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="p-6 text-center border border-dashed border-gray-200 rounded-lg text-sm text-gray-500">
-                No shelves assigned yet. Click <strong>Edit Product</strong> to allocate stock.
-              </div>
-            )}
-          </div>
-        </>
-      )}
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          style={getShelfPillStyle(alloc.shelf)}
+                          className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-full border tabular-nums"
+                        >
+                          #{alloc.shelf}
+                        </span>
+                        <Link
+                          to={`/shelves/${alloc.shelf}`}
+                          className="font-semibold text-[var(--text-primary)] hover:underline underline-offset-2"
+                        >
+                          Shelf #{alloc.shelf} →
+                        </Link>
+                      </div>
+                      <span className="font-semibold text-[var(--text-primary)] tabular-nums">
+                        {alloc.quantity} units
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="px-6 py-8 text-center text-[13px] text-[var(--text-muted)]">
+                  No shelves assigned yet. Click{' '}
+                  <strong className="text-[var(--text-primary)]">Edit Product</strong> to allocate
+                  stock.
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 }

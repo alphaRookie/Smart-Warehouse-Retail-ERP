@@ -1,8 +1,13 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import API from '../../api/axios';
+import toast from 'react-hot-toast';
 import { isWorker } from '../../utils/Permissions';
 import ProductTable, { ALL_PRODUCT_COLUMNS } from '../../components/products/ProductTable';
 import ProductForm from '../../components/products/ProductForm';
+import FormDropdown from '../../components/customs/FormDropdown';
+import AutoClose from '../../components/customs/AutoClose';
+import Modal from '../../components/customs/Modal';
+import exportToCsv from '../../utils/CsvExport';
 
 const STORAGE_KEY = 'erp_product_visible_cols';
 
@@ -20,7 +25,7 @@ export default function ProductsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
 
-  // Column visibility preferences saved in browser localStorage
+  // persist column layout in localStorage so user preferences survive refresh
   const [showColMenu, setShowColMenu] = useState(false);
   const [visibleColumns, setVisibleColumns] = useState(() => {
     const saved = localStorage.getItem(STORAGE_KEY);
@@ -29,14 +34,17 @@ export default function ProductsPage() {
       : ALL_PRODUCT_COLUMNS.filter((c) => c.defaultVisible).map((c) => c.key);
   });
 
-  // Bulk selection & modal form state
+  // Bulk selection & modal states
   const [selectedIds, setSelectedIds] = useState([]);
   const [editingProduct, setEditingProduct] = useState(null);
   const [showFormModal, setShowFormModal] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState(null);
+  const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const canManage = !isWorker();
 
-  // Save toggled columns in localStorage so the selected layout remembered even after refresh
+  // Save toggled columns in localStorage so the selected layout stays remembered after refresh
   const toggleColumn = (colKey) => {
     setVisibleColumns((prev) => {
       const next = prev.includes(colKey)
@@ -78,7 +86,7 @@ export default function ProductsPage() {
     fetchProducts();
   }, [fetchProducts]);
 
-  // Apply local filtering + sorting inside useMemo so table controls always respond immediately
+  // filter and sort locally in useMemo for instant UI feedback without extra API round-trips
   const processedProducts = useMemo(() => {
     let list = [...rawProducts];
 
@@ -116,8 +124,14 @@ export default function ProductsPage() {
       let valB;
 
       if (field === 'margin') {
-        valA = Number(a.selling_price) > 0 ? (Number(a.selling_price) - Number(a.unit_cost)) / Number(a.selling_price) : 0;
-        valB = Number(b.selling_price) > 0 ? (Number(b.selling_price) - Number(b.unit_cost)) / Number(b.selling_price) : 0;
+        valA =
+          Number(a.selling_price) > 0
+            ? (Number(a.selling_price) - Number(a.unit_cost)) / Number(a.selling_price)
+            : 0;
+        valB =
+          Number(b.selling_price) > 0
+            ? (Number(b.selling_price) - Number(b.unit_cost)) / Number(b.selling_price)
+            : 0;
       } else if (['quantity', 'unit_cost', 'selling_price'].includes(field)) {
         valA = Number(a[field] ?? 0);
         valB = Number(b[field] ?? 0);
@@ -142,79 +156,110 @@ export default function ProductsPage() {
       ? processedProducts
       : processedProducts.slice((page - 1) * pageSize, page * pageSize);
 
+  // Only target active products so we don't try to soft-delete already deleted rows
+  const activeSelectedIds = displayedProducts
+    .filter((p) => selectedIds.includes(p.id) && !p.is_deleted)
+    .map((p) => p.id);
+
   // Export checked rows to CSV
   const handleExportCsv = () => {
-    const rows = displayedProducts.filter((p) => selectedIds.includes(p.id));
-    const headers = ['ID', 'Name', 'Weather Type', 'Quantity', 'Unit Cost', 'Selling Price', 'Expire Date'];
-    const csv = [
-      headers.join(','),
-      ...rows.map((r) =>
-        [r.id, `"${r.name}"`, r.type, r.quantity, r.unit_cost, r.selling_price, r.expire_date].join(',')
-      ),
-    ].join('\n');
-
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'products_export.csv';
-    a.click();
+    const rows = displayedProducts
+      .filter((p) => selectedIds.includes(p.id))
+      .map((p) => [p.id, p.name, p.type, p.quantity, p.unit_cost, p.selling_price, p.expire_date]);
+    exportToCsv('products_export', ['ID', 'Name', 'Weather Type', 'Quantity', 'Unit Cost', 'Selling Price', 'Expire Date'], rows);
   };
 
-  // Track which product is waiting for delete confirmation (null = modal closed)
-  const [deleteTargetId, setDeleteTargetId] = useState(null);
-  const [isDeleting, setIsDeleting] = useState(false);
-
-  // Runs soft-delete only after user clicks "Yes, Delete" inside the popup
+  // Runs soft-delete only after user confirms inside the popup
   const confirmSoftDelete = async () => {
     if (!deleteTargetId) return;
     setIsDeleting(true);
     try {
-      await API.delete(`/inventory/product/${deleteTargetId}`, { is_deleted: true }); // custom soft-delete flips 'is_deleted' flag
+      await API.patch(`/inventory/product/${deleteTargetId}`, { is_deleted: true }); // flips 'is_deleted' flag
+      toast.success(`Product #${deleteTargetId} deleted.`);
       setDeleteTargetId(null); // close popup
       fetchProducts();
+    } catch {
+      toast.error('Failed to delete product.');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  // Soft-delete all checked active products in parallel only after user confirms in modal
+  const handleBulkSoftDelete = async () => {
+    if (!activeSelectedIds.length) return;
+    setIsDeleting(true);
+    try {
+      await Promise.all(
+        activeSelectedIds.map((id) => API.patch(`/inventory/product/${id}`, { is_deleted: true }))
+      );
+      toast.success(`Deleted ${activeSelectedIds.length} products.`);
+      setShowBulkDeleteModal(false);
+      fetchProducts();
+    } catch {
+      toast.error('Some products could not be deleted.');
     } finally {
       setIsDeleting(false);
     }
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Products ({totalCount})</h1>
-          <p className="text-sm text-gray-500">Manage catalog, pricing, shelf allocations, and expiry</p>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-[24px] font-semibold tracking-[-0.8px] text-[var(--text-primary)]">
+              Products
+            </h1>
+            <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-[var(--surface)] text-[var(--text-secondary)] border border-[var(--hairline)] tabular-nums">
+              {totalCount}
+            </span>
+          </div>
+          <p className="text-sm text-[var(--text-muted)] mt-0.5">
+            Manage catalog, pricing, shelf allocations, and expiry
+          </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           {/* Column Customizer Dropdown */}
-          <div className="relative">
+          <AutoClose
+            open={showColMenu}
+            onClose={() => setShowColMenu(false)}
+            className="relative"
+          >
             <button
               type="button"
               onClick={() => setShowColMenu((prev) => !prev)}
-              className="px-3 py-2 text-sm font-medium bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+              className="erp-btn-secondary"
             >
               Columns ({visibleColumns.length})
             </button>
+            {/* Column picker popover aligned to dropdown radius */}
             {showColMenu && (
-              <div className="absolute right-0 mt-2 w-52 bg-white border border-gray-200 rounded-xl shadow-lg p-3 z-20 space-y-2">
-                <p className="text-xs font-semibold text-gray-400 uppercase">Show / Hide Columns</p>
+              <div className="erp-panel !rounded-[12px] absolute right-0 mt-2 w-56 shadow-lg p-3.5 z-20 space-y-2">
+                <p className="text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider px-1">
+                  Show / Hide Columns
+                </p>
                 {ALL_PRODUCT_COLUMNS.map((col) => (
-                  <label key={col.key} className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                  <label
+                    key={col.key}
+                    className="flex items-center gap-2.5 px-1.5 py-1 rounded-lg text-sm text-[var(--text-secondary)] hover:bg-[var(--surface)] cursor-pointer transition-colors"
+                  >
                     <input
                       type="checkbox"
                       checked={visibleColumns.includes(col.key)}
                       onChange={() => toggleColumn(col.key)}
-                      className="rounded text-indigo-600"
+                      className="rounded border-[var(--border-clear)] accent-[var(--inverse-ground)]"
                     />
                     <span>{col.label}</span>
                   </label>
                 ))}
               </div>
             )}
-          </div>
+          </AutoClose>
 
+          {/* Primary Action CTA driven by --action-fill in index.css */}
           {canManage && (
             <button
               type="button"
@@ -222,7 +267,7 @@ export default function ProductsPage() {
                 setEditingProduct(null);
                 setShowFormModal(true);
               }}
-              className="px-4 py-2 text-sm font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700"
+              className="erp-btn-primary"
             >
               + Add Product
             </button>
@@ -230,8 +275,8 @@ export default function ProductsPage() {
         </div>
       </div>
 
-      {/* Search & Filter Toolbar */}
-      <div className="bg-white p-3 rounded-xl border border-gray-200 flex flex-wrap items-center gap-3">
+      {/* Search & Filter Toolbar using .erp-panel and .erp-input recipes */}
+      <div className="erp-panel p-3.5 flex flex-wrap items-center gap-3">
         <input
           type="text"
           value={search}
@@ -240,48 +285,48 @@ export default function ProductsPage() {
             setPage(1);
           }}
           placeholder="Search product name..."
-          className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg w-64 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+          className="erp-input w-full sm:w-64 placeholder:text-[var(--text-muted)]"
         />
 
-        <select
+        <FormDropdown
           value={weatherType}
-          onChange={(e) => {
-            setWeatherType(e.target.value);
+          onChange={(val) => {
+            setWeatherType(val);
             setPage(1);
           }}
-          className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg bg-white"
-        >
-          <option value="">All Weather Types</option>
-          <option value="HEAT_BOOST">Heat-Responsive</option>
-          <option value="COLD_BOOST">Cold-Responsive</option>
-          <option value="WEATHER_NEUTRAL">Weather-Neutral</option>
-        </select>
+          options={[
+            { value: '', label: 'All Weather Types' },
+            { value: 'HEAT_BOOST', label: 'Heat-Responsive' },
+            { value: 'COLD_BOOST', label: 'Cold-Responsive' },
+            { value: 'WEATHER_NEUTRAL', label: 'Weather-Neutral' },
+          ]}
+        />
 
-        <select
+        <FormDropdown
           value={expiryFilter}
-          onChange={(e) => {
-            setExpiryFilter(e.target.value);
+          onChange={(val) => {
+            setExpiryFilter(val);
             setPage(1);
           }}
-          className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg bg-white"
-        >
-          <option value="">All Expiry Status</option>
-          <option value="expiring_soon">Expiring Soon (≤ 7d)</option>
-          <option value="expired">Expired</option>
-        </select>
+          options={[
+            { value: '', label: 'All Expiry Status' },
+            { value: 'expiring_soon', label: 'Expiring Soon (≤ 7d)' },
+            { value: 'expired', label: 'Expired' },
+          ]}
+        />
 
-        {/* Toggle Active vs Deleted Products Filter */}
+        {/* Keep 34px toolbar height instead of taller .erp-btn-danger */}
         <button
           type="button"
           onClick={() => {
-            setDeletedFilter((prev) => (prev === 'active' ? 'all' : 'active')); // flip active-only <-> show all
-            setPage(1); // go back to page 1 so we don't get stuck on an empty page
+            setDeletedFilter((prev) => (prev === 'active' ? 'all' : 'active'));
+            setPage(1);
           }}
-          className={`px-3 py-1.5 text-sm font-medium rounded-lg border transition-colors ${
+          className={
             deletedFilter === 'all'
-              ? 'bg-rose-50 text-rose-700 border-rose-300'
-              : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-          }`}
+              ? 'erp-btn-secondary !border-[#BB3544] !text-[#BB3544]'
+              : 'erp-btn-secondary'
+          }
         >
           {deletedFilter === 'all' ? 'Hide Deleted Product' : 'Show Deleted Product'}
         </button>
@@ -296,37 +341,45 @@ export default function ProductsPage() {
               setDeletedFilter('active');
               setPage(1);
             }}
-            className="text-xs text-gray-500 hover:text-gray-900 underline"
+            className="erp-btn-ghost underline underline-offset-2"
           >
             Clear filters
           </button>
         )}
 
-        {/* Bulk Action Bar: appears only when >= 1 row is checked */}
+        {/* Bulk CSV Export & Delete Bar (appears only when >= 1 row is checked) */}
         {selectedIds.length > 0 && (
-          <div className="ml-auto flex items-center gap-3 bg-indigo-50/90 border border-indigo-200/80 px-3.5 py-1.5 rounded-lg shadow-xs">
-            {/* Selected row counter badge */}
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-800">
+          <div className="erp-surface !rounded-[12px] flex flex-wrap items-center gap-[10px] px-3 py-[6px] sm:ml-auto">
+            <span className="text-xs font-semibold text-[var(--text-primary)] tabular-nums">
               {selectedIds.length} selected
             </span>
-
-            <span className="h-4 w-px bg-indigo-300" />
-
-            {/* Primary bulk action: download checked rows as CSV */}
             <button
               type="button"
               onClick={handleExportCsv}
-              className="px-2.5 py-1 text-xs font-semibold bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors cursor-pointer"
+              className="erp-btn-inverse erp-btn-sm !h-auto !px-2.5 !py-1 !text-[11px] !rounded-[7px]"
             >
               Export CSV
             </button>
+            <span className="h-4 w-px bg-[var(--border-clear)]" />
+            {canManage && activeSelectedIds.length > 0 && (
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setShowBulkDeleteModal(true)}
+                className="erp-btn-danger erp-btn-sm"
+              >
+                {isDeleting ? 'Deleting...' : 'Delete'}
+              </button>
+            )}
           </div>
         )}
       </div>
 
       {/* Product Data Table */}
       {loading ? (
-        <div className="py-12 text-center text-gray-400 text-sm">Loading products...</div>
+        <div className="py-12 text-center text-[var(--text-muted)] text-sm">
+          Loading products...
+        </div>
       ) : (
         <ProductTable
           products={displayedProducts}
@@ -351,7 +404,7 @@ export default function ProductsPage() {
             setEditingProduct(prod);
             setShowFormModal(true);
           }}
-          onDeleteClick={(id) => setDeleteTargetId(id)} 
+          onDeleteClick={(id) => setDeleteTargetId(id)}
           onRestoreClick={async (id) => {
             await API.patch(`/inventory/product/${id}`, { is_deleted: false });
             fetchProducts();
@@ -361,42 +414,43 @@ export default function ProductsPage() {
       )}
 
       {/* Pagination Footer */}
-      <div className="flex items-center justify-between text-sm text-gray-600">
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-[var(--text-secondary)]">
         <div className="flex items-center gap-2">
-          <span>Rows per page:</span>
-          <select
+          <span className="text-[var(--text-muted)]">Rows per page:</span>
+          <FormDropdown
             value={pageSize}
-            onChange={(e) => {
-              setPageSize(Number(e.target.value));
+            minWidth="min-w-[88px]"
+            onChange={(val) => {
+              setPageSize(Number(val));
               setPage(1);
             }}
-            className="border border-gray-300 rounded px-2 py-1 bg-white"
-          >
-            {[10, 25, 50, 100].map((size) => (
-              <option key={size} value={size}>
-                {size}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: 10, label: '10' },
+              { value: 25, label: '25' },
+              { value: 50, label: '50' },
+              { value: 100, label: '100' },
+            ]}
+          />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5 tabular-nums">
           <button
             type="button"
             disabled={page <= 1}
             onClick={() => setPage((p) => p - 1)}
-            className="px-3 py-1 border border-gray-300 rounded disabled:opacity-40"
+            className="erp-btn-secondary erp-btn-sm disabled:opacity-40"
           >
             Prev
           </button>
-          <span>
-            Page <strong>{page}</strong> of <strong>{totalPages}</strong>
+          <span className="text-xs text-[var(--text-muted)]">
+            Page <strong className="text-[var(--text-primary)]">{page}</strong> of{' '}
+            <strong className="text-[var(--text-primary)]">{totalPages}</strong>
           </span>
           <button
             type="button"
             disabled={page >= totalPages}
             onClick={() => setPage((p) => p + 1)}
-            className="px-3 py-1 border border-gray-300 rounded disabled:opacity-40"
+            className="erp-btn-secondary erp-btn-sm disabled:opacity-40"
           >
             Next
           </button>
@@ -405,60 +459,87 @@ export default function ProductsPage() {
 
       {/* Modal Wrapper around ProductForm */}
       {showFormModal && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl max-w-lg w-full p-6 shadow-xl">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="text-lg font-bold">
-                {editingProduct ? 'Edit Product' : 'Add New Product'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowFormModal(false)}
-                className="text-gray-400 hover:text-gray-700"
-              >
-                ✕
-              </button>
-            </div>
-            <ProductForm
-              initialData={editingProduct}
-              onSuccess={() => {
-                setShowFormModal(false);
-                fetchProducts();
-              }}
-            />
-          </div>
-        </div>
+        <Modal
+          onClose={() => setShowFormModal(false)}
+          title={editingProduct ? 'Edit Product' : 'Add New Product'}
+        >
+          <ProductForm
+            initialData={editingProduct}
+            onSuccess={() => {
+              setShowFormModal(false);
+              fetchProducts();
+            }}
+          />
+        </Modal>
       )}
 
-      {/* Custom Delete Confirmation Popup */}
+      {/* Single Delete Confirmation Popup */}
       {deleteTargetId !== null && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-xl space-y-4">
-            <h3 className="text-lg font-bold text-gray-900">Delete Product?</h3>
-            <p className="text-sm text-gray-600">
-              Are you sure you want to delete this product?
-            </p>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => setDeleteTargetId(null)}
-                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={confirmSoftDelete}
-                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg disabled:opacity-50"
-              >
-                {isDeleting ? 'Deleting...' : 'Yes, Delete'}
-              </button>
-            </div>
+        <Modal
+          onClose={() => setDeleteTargetId(null)}
+          title="Delete Product"
+          maxWidth="max-w-sm"
+          closeOnBackdrop
+          busy={isDeleting}
+        >
+          <p className="text-sm text-[var(--text-muted)] mb-5">
+            Are you sure you want to delete product #{deleteTargetId}?
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              data-autofocus
+              type="button"
+              disabled={isDeleting}
+              onClick={() => setDeleteTargetId(null)}
+              className="erp-btn-secondary disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={confirmSoftDelete}
+              className="erp-btn-danger"
+            >
+              {isDeleting ? 'Deleting...' : 'Delete'}
+            </button>
           </div>
-        </div>
+        </Modal>
+      )}
+
+      {/* Bulk Delete Confirmation Popup */}
+      {showBulkDeleteModal && (
+        <Modal
+          onClose={() => setShowBulkDeleteModal(false)}
+          title={`Delete ${activeSelectedIds.length} Products?`}
+          maxWidth="max-w-sm"
+          closeOnBackdrop
+          busy={isDeleting}
+        >
+          <p className="text-sm text-[var(--text-muted)] mb-5">
+            Are you sure you want to delete {activeSelectedIds.length} selected{' '}
+            {activeSelectedIds.length === 1 ? 'product' : 'products'}?
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              data-autofocus
+              type="button"
+              disabled={isDeleting}
+              onClick={() => setShowBulkDeleteModal(false)}
+              className="erp-btn-secondary disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={handleBulkSoftDelete}
+              className="erp-btn-danger"
+            >
+              {isDeleting ? 'Deleting...' : 'Delete All'}
+            </button>
+          </div>
+        </Modal>
       )}
     </div>
   );
