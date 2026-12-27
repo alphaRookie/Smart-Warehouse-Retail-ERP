@@ -46,11 +46,10 @@ export default function ProductTable({
     return `${(((price - cost) / price) * 100).toFixed(1)}%`;
   };
 
-  // Helper: turns any shelf ID into a unique, soft pastel pill color automatically 
+  // golden-ratio hue spacing forces consecutive shelf IDs ~222 deg apart so pills never blend
   const getShelfPillStyle = (shelfId) => {
-    const goldenRatio = 0.618033988749895; // Golden-ratio hue spacing: forces consecutive shelf IDs (1, 2, 3...) to jump ~222 deg apart
+    const goldenRatio = 0.618033988749895;
     const hue = Math.round(((Number(shelfId) * goldenRatio) % 1) * 360);
-    // Alternate 3 contrast tiers so neighboring pills never blend together
     const tier = Number(shelfId) % 3;
     const bgLightness = [93, 89, 96][tier];
     const saturation = [85, 72, 95][tier];
@@ -64,20 +63,26 @@ export default function ProductTable({
 
   const allSelected = products.length > 0 && selectedIds.length === products.length;
   const activeCols = ALL_PRODUCT_COLUMNS.filter((c) => visibleColumns.includes(c.key));
+  // Align numeric/currency headers & cells to the right for clean vertical scanning
+  const isNumericCol = (key) => ['quantity', 'unit_cost', 'selling_price', 'margin'].includes(key);
 
   return (
-    <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
-      <div className="overflow-x-auto">
+    <div className="erp-panel overflow-hidden">
+      <div
+        tabIndex={0}
+        aria-label="Products data table"
+        className="overflow-x-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--inverse-ground)]"
+      >
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+            <tr className="bg-[var(--surface)] border-b-[1.5px] border-[var(--border-clear)] text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
               {/* Select all checkbox */}
               <th className="py-3 px-4 w-10">
                 <input
                   type="checkbox"
                   checked={allSelected}
                   onChange={onToggleSelectAll}
-                  className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                  className="rounded border-[var(--border-clear)] accent-[var(--inverse-ground)] cursor-pointer"
                 />
               </th>
 
@@ -90,16 +95,26 @@ export default function ProductTable({
                   <th
                     key={col.key}
                     onClick={() => col.sortable && handleHeaderSort(col.key)}
-                    className={`py-3 px-4 select-none ${
-                      col.sortable ? 'cursor-pointer hover:text-gray-900' : ''
+                    className={`py-3 px-4 select-none whitespace-nowrap ${
+                      isNumericCol(col.key) ? 'text-right' : 'text-left'
+                    } ${
+                      col.sortable
+                        ? 'cursor-pointer hover:text-[var(--text-primary)] transition-colors'
+                        : ''
                     }`}
                   >
-                    <div className="inline-flex items-center gap-1">
+                    <div
+                      className={`inline-flex items-center gap-1 ${
+                        isNumericCol(col.key) ? 'justify-end' : ''
+                      }`}
+                    >
                       <span>{col.label}</span>
                       {col.sortable && (
                         <span
-                          className={`text-[11px] ${
-                            isAsc || isDesc ? 'text-indigo-600 font-bold' : 'text-gray-400'
+                          className={`text-[10px] ${
+                            isAsc || isDesc
+                              ? 'text-[var(--text-primary)] font-bold'
+                              : 'text-[var(--text-muted)]/60'
                           }`}
                         >
                           {isAsc ? '▲' : isDesc ? '▼' : '⇅'}
@@ -110,14 +125,17 @@ export default function ProductTable({
                 );
               })}
 
-              <th className="py-3 px-4 text-right">Actions</th>
+              <th className="py-3 px-4 text-right whitespace-nowrap">Actions</th>
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-gray-100 text-sm">
+          <tbody className="divide-y divide-[var(--hairline)] text-sm bg-[var(--workspace-bg)]">
             {products.length === 0 ? (
               <tr>
-                <td colSpan={activeCols.length + 2} className="py-10 text-center text-gray-400 text-sm">
+                <td
+                  colSpan={activeCols.length + 2}
+                  className="py-12 text-center text-[var(--text-muted)] text-sm"
+                >
                   No products match your current search or filter.
                 </td>
               </tr>
@@ -130,15 +148,15 @@ export default function ProductTable({
                 const visibleAllocations = isShelfExpanded ? allocations : allocations.slice(0, 3);
 
                 return (
-                  // Dim row if soft-deleted
+                  // Dim row if soft-deleted; highlight with --action-fill tint when selected
                   <tr
                     key={prod.id}
                     className={`transition-colors ${
                       prod.is_deleted
-                        ? 'bg-rose-50/40 text-gray-400'
+                        ? 'bg-[var(--surface)]/40 text-[var(--text-muted)]'
                         : isSelected
-                        ? 'bg-indigo-50/50'
-                        : 'hover:bg-gray-50'
+                        ? 'bg-[var(--action-fill)]/20'
+                        : 'hover:bg-[var(--surface)]/60'
                     }`}
                   >
                     {/* Row checkbox */}
@@ -147,18 +165,22 @@ export default function ProductTable({
                         type="checkbox"
                         checked={isSelected}
                         onChange={() => onToggleSelect(prod.id)}
-                        className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                        className="rounded border-[var(--border-clear)] accent-[var(--inverse-ground)] cursor-pointer"
                       />
                     </td>
 
-                    {/* Product Name + Deleted badge */}
+                    {/* Product Name + Deleted status pill */}
                     {visibleColumns.includes('name') && (
-                      <td className="py-3 px-4 font-medium text-gray-900">
-                        <Link to={`/products/${prod.id}`} className="hover:text-indigo-600">
+                      <td className="py-3 px-4 font-semibold text-[var(--text-primary)]">
+                        <Link
+                          to={`/products/${prod.id}`}
+                          className="hover:underline underline-offset-2"
+                        >
                           {prod.name}
                         </Link>
                         {prod.is_deleted && (
-                          <span className="ml-2 px-1.5 py-0.5 text-[10px] font-semibold uppercase rounded bg-rose-100 text-rose-700">
+                          <span className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold uppercase rounded-full bg-[#FCEEF0] text-[#BB3544] border border-[#BB3544]/40">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#BB3544]" />
                             Deleted
                           </span>
                         )}
@@ -167,14 +189,14 @@ export default function ProductTable({
 
                     {/* Weather Behavior */}
                     {visibleColumns.includes('type') && (
-                      <td className="py-3 px-4">
-                        <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-slate-100 text-slate-700">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center px-2.5 py-0.5 text-[11px] font-medium rounded-full bg-[var(--surface)] text-[var(--text-secondary)] border border-[var(--hairline)]">
                           {prod.type}
                         </span>
                       </td>
                     )}
 
-                    {/* Shelf Allocations: show first 3 pills, expand rest with "+N more" */}
+                    {/* Shelf Allocations: show first 3 Golden-Ratio pills, expand rest with "+N more" */}
                     {visibleColumns.includes('shelves') && (
                       <td className="py-3 px-4 max-w-[260px]">
                         {allocations.length ? (
@@ -183,7 +205,7 @@ export default function ProductTable({
                               <span
                                 key={a.shelf}
                                 style={getShelfPillStyle(a.shelf)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full border"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full border tabular-nums"
                               >
                                 <span>#{a.shelf}</span>
                                 <span className="opacity-40">|</span>
@@ -201,56 +223,67 @@ export default function ProductTable({
                                     [prod.id]: !prev[prod.id],
                                   }))
                                 }
-                                className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-300 cursor-pointer"
+                                className="erp-btn-ghost px-2 py-0.5 !text-[11px] !font-semibold rounded-full bg-[var(--surface)] border border-[var(--border-clear)] hover:bg-[var(--hairline)]/70"
                               >
                                 {isShelfExpanded ? 'Show less' : `+${allocations.length - 3} more`}
                               </button>
                             )}
                           </div>
                         ) : (
-                          <span className="text-xs italic text-gray-400">Unassigned</span>
+                          <span className="text-xs italic text-[var(--text-muted)]">Unassigned</span>
                         )}
                       </td>
                     )}
 
                     {/* Total Stock */}
                     {visibleColumns.includes('quantity') && (
-                      <td className="py-3 px-4 font-semibold text-gray-800">{prod.quantity}</td>
+                      <td className="py-3 px-4 text-right font-semibold text-[var(--text-primary)] tabular-nums">
+                        {prod.quantity}
+                      </td>
                     )}
 
                     {/* Unit Cost */}
                     {visibleColumns.includes('unit_cost') && (
-                      <td className="py-3 px-4 text-gray-600">
+                      <td className="py-3 px-4 text-right text-[var(--text-secondary)] tabular-nums">
                         ${Number(prod.unit_cost).toFixed(2)}
                       </td>
                     )}
 
                     {/* Selling Price */}
                     {visibleColumns.includes('selling_price') && (
-                      <td className="py-3 px-4 font-medium text-gray-900">
+                      <td className="py-3 px-4 text-right font-semibold text-[var(--text-primary)] tabular-nums">
                         ${Number(prod.selling_price).toFixed(2)}
                       </td>
                     )}
 
                     {/* Profit Margin % */}
                     {visibleColumns.includes('margin') && (
-                      <td className="py-3 px-4 text-emerald-600 font-medium">
+                      <td className="py-3 px-4 text-right font-semibold text-[#1e905e] tabular-nums">
                         {calcMargin(prod)}
                       </td>
                     )}
 
-                    {/* Expiration Date */}
+                    {/* Expiration Date with leading status dot */}
                     {visibleColumns.includes('expire_date') && (
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <span
-                          className={`text-xs font-medium px-2 py-0.5 rounded ${
+                          className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-0.5 rounded-full border tabular-nums ${
                             prod.is_expired
-                              ? 'bg-rose-100 text-rose-700'
+                              ? 'bg-[#FCEEF0] text-[#BB3544] border-[#BB3544]/40'
                               : isExpiringSoon
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'text-gray-600'
+                              ? 'bg-[#FFF6E5] text-[#af7510] border-[#af7510]/40'
+                              : 'bg-[var(--surface)]/70 text-[var(--text-secondary)] border-[var(--hairline)]'
                           }`}
                         >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              prod.is_expired
+                                ? 'bg-[#BB3544]'
+                                : isExpiringSoon
+                                ? 'bg-[#af7510]'
+                                : 'bg-[#1e905e]'
+                            }`}
+                          />
                           {prod.expire_date}
                         </span>
                       </td>
@@ -260,7 +293,7 @@ export default function ProductTable({
                     <td className="py-3 px-4 text-right space-x-3 whitespace-nowrap">
                       <Link
                         to={`/products/${prod.id}`}
-                        className="text-xs font-medium text-indigo-600 hover:text-indigo-800"
+                        className="text-xs font-semibold text-[var(--text-primary)] hover:underline underline-offset-2"
                       >
                         View
                       </Link>
@@ -270,14 +303,14 @@ export default function ProductTable({
                           <button
                             type="button"
                             onClick={() => onEditClick(prod)}
-                            className="text-xs font-medium text-gray-600 hover:text-gray-900"
+                            className="erp-btn-ghost"
                           >
                             Edit
                           </button>
                           <button
                             type="button"
                             onClick={() => onDeleteClick(prod.id)}
-                            className="text-xs font-medium text-rose-600 hover:text-rose-800"
+                            className="erp-btn-ghost !text-[#BB3544] hover:opacity-80"
                           >
                             Delete
                           </button>
@@ -288,7 +321,7 @@ export default function ProductTable({
                         <button
                           type="button"
                           onClick={() => onRestoreClick(prod.id)}
-                          className="text-xs font-medium text-emerald-600 hover:text-emerald-800"
+                          className="erp-btn-ghost !font-semibold !text-[#1e905e] hover:opacity-80"
                         >
                           Restore
                         </button>

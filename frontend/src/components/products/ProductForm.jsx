@@ -1,8 +1,9 @@
-// Handle form for POST/PATCH (self-fetches shelves so parent doesn't have to pass them)
-
+// self-contained POST/PATCH form that fetches shelves internally and obeys index.css theme tokens
 import { useState, useEffect } from 'react';
 import API from '../../api/axios';
 import toast from 'react-hot-toast';
+import FormDropdown from '../customs/FormDropdown';
+import FormDatePicker from '../customs/FormDatePicker';
 
 export default function ProductForm({ initialData = null, onSuccess }) {
   const isEditing = Boolean(initialData?.id);
@@ -24,7 +25,7 @@ export default function ProductForm({ initialData = null, onSuccess }) {
   useEffect(() => {
     const fetchShelves = async () => {
       try {
-        const res = await API.get('/inventory/shelf'); 
+        const res = await API.get('/inventory/shelf');
         const list = Array.isArray(res.data) ? res.data : res.data.results || [];
         setShelves(list);
       } catch (err) {
@@ -82,158 +83,172 @@ export default function ProductForm({ initialData = null, onSuccess }) {
       } else {
         await API.post('/inventory/product', formData);
       }
-      toast.success(isEditing ? 'Product updated!' : 'New Product successfully created!');
-      onSuccess();
+      toast.success(
+        isEditing ? `Product #${initialData.id} updated!` : 'New Product successfully created!'
+      );
+      onSuccess(); // notify parent to refresh list and close form
     } catch (err) {
-        // Inline msg for validation error and Toast msg for server error
-        if (err.response?.status === 400){setErrorMessage(err.response?.data);} 
-        else {toast.error("Could not contact Django backend engine");}  
-        console.error("Form Submission Error by Product:", err);
+      // Inline msg for validation error and Toast msg for server error
+      if (err.response?.status === 400) {
+        setErrorMessage(
+          typeof err.response?.data === 'string'
+            ? err.response.data
+            : JSON.stringify(err.response?.data)
+        );
+      } else {
+        toast.error('Could not contact Django backend engine');
+      }
+      console.error('Form Submission Error by Product:', err);
     }
   };
 
   // Track already-picked shelf IDs so they disappear from the dropdown
   const selectedShelfIds = formData.shelf_allocations.map((item) => item.shelf);
 
-  return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-4 max-w-md">
+  const labelClass = // shared form tokens reading CSS variables from index.css for automatic theme support
+    'block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1.5';
+  const inputClass = // inherit exact height, border, and radius from index.css .erp-input
+    'erp-input w-full placeholder:text-[var(--text-muted)]/60 transition-colors';
 
+  return (
+    <form onSubmit={handleSubmit} className="flex flex-col gap-4 w-full">
       {errorMessage && (
-        <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-3 rounded-lg">
-          {errorMessage}
+        <div className="flex items-start gap-2 text-xs font-medium text-[#BB3544] bg-[#FCEEF0] border border-[#BB3544]/40 px-3.5 py-2.5 rounded-xl">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#BB3544] mt-1.5 shrink-0" />
+          <span>{errorMessage}</span>
         </div>
       )}
 
       <div>
-        <label className="block text-xs font-semibold text-gray-700 mb-1">Product Name</label>
+        <label className={labelClass}>Product Name</label>
         <input
           type="text"
-          placeholder="Product Name"
+          placeholder="e.g. Organic Whole Milk"
           value={formData.name}
           onChange={(e) => setFormData({ ...formData, name: e.target.value })}
           required
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          className={inputClass}
         />
       </div>
 
       <div>
-        <label className="block text-xs font-semibold text-gray-700 mb-1">Add Shelf</label>
+        <label className={labelClass}>Add Shelf</label>
 
         {/* Dropdown Shelf selection */}
-        <select
+        <FormDropdown
+          fullWidth
           value=""
-          onChange={(e) => handleShelfToggle(Number(e.target.value))}
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-        >
-          <option disabled value="">
-            -- Select a shelf --
-          </option>
-          {shelves
+          placeholder="-- Select a shelf --"
+          emptyMessage="All shelves already assigned"
+          onChange={(shelfId) => handleShelfToggle(Number(shelfId))}
+          options={shelves
             .filter((s) => !selectedShelfIds.includes(s.id))
-            .map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.category} (ID: {s.id})
-              </option>
-            ))}
-        </select>
+            .map((s) => ({
+              value: s.id,
+              label: `${s.category} (ID: ${s.id})`,
+            }))}
+        />
 
-        {/* Selected shelves + per-shelf quantity inputs */}
-        <div className="mt-2 space-y-1">
-          {formData.shelf_allocations.map((alloc) => (
-            <div
-              key={alloc.shelf}
-              className="flex items-center justify-between border p-2 rounded-lg bg-gray-50 text-xs"
-            >
-              <span>Shelf #{alloc.shelf}</span>
-              <input
-                type="number"
-                min="1"
-                value={alloc.quantity}
-                onChange={(e) => handleShelfQtyChange(alloc.shelf, e.target.value)}
-                required
-                className="w-16 border p-1 rounded-lg bg-white text-center focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-              <button
-                type="button"
-                onClick={() => handleShelfToggle(alloc.shelf)}
-                className="text-red-500 hover:text-red-700 font-bold"
+        {/* Selected shelves + per-shelf quantity inputs using .erp-surface */}
+        {formData.shelf_allocations.length > 0 && (
+          <div className="mt-2.5 space-y-1.5">
+            {formData.shelf_allocations.map((alloc) => (
+              <div
+                key={alloc.shelf}
+                className="erp-surface px-3 py-1.5 flex items-center justify-between text-xs text-[var(--text-primary)]"
               >
-                ✕
-              </button>
-            </div>
-          ))}
-        </div>
+                <span className="font-semibold">Shelf #{alloc.shelf}</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="1"
+                    value={alloc.quantity}
+                    onChange={(e) => handleShelfQtyChange(alloc.shelf, e.target.value)}
+                    required
+                    className="erp-input w-16 !px-2 text-center font-semibold tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleShelfToggle(alloc.shelf)}
+                    className="erp-btn-ghost font-bold px-1 hover:!text-[#BB3544]"
+                    aria-label={`Remove Shelf #${alloc.shelf}`}
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div>
-        <label className="block text-xs font-semibold text-gray-700 mb-1">Weather Behavior</label>
-        <select
+        <label className={labelClass}>Weather Behavior</label>
+        <FormDropdown
+          fullWidth
           value={formData.type}
-          onChange={(e) => setFormData({ ...formData, type: e.target.value })}
-          required
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-        >
-          <option value="" disabled>
-            -- Select Weather Responsiveness --
-          </option>
-          <option value="WEATHER_NEUTRAL">Weather-Neutral</option>
-          <option value="HEAT_BOOST">Heat-Responsive</option>
-          <option value="COLD_BOOST">Cold-Responsive</option>
-        </select>
+          placeholder="-- Select Weather Responsiveness --"
+          onChange={(val) => setFormData({ ...formData, type: val })}
+          options={[
+            { value: 'WEATHER_NEUTRAL', label: 'Weather-Neutral' },
+            { value: 'HEAT_BOOST', label: 'Heat-Responsive' },
+            { value: 'COLD_BOOST', label: 'Cold-Responsive' },
+          ]}
+        />
       </div>
 
       <div>
-        <label className="block text-xs font-semibold text-gray-700 mb-1">Expiration Date</label>
-        <input
-          type="date"
+        <label className={labelClass}>Expiration Date</label>
+        <FormDatePicker
           value={formData.expire_date}
-          onChange={(e) => setFormData({ ...formData, expire_date: e.target.value })}
-          required
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          onChange={(isoDate) => setFormData({ ...formData, expire_date: isoDate })}
         />
       </div>
 
       <div className="grid grid-cols-3 gap-3">
         <div>
-          <label className="block text-xs font-medium text-gray-700 mb-1">Quantity</label>
+          <label className={labelClass}>Quantity</label>
           <input
             type="number"
-            placeholder="Quantity"
+            placeholder="0"
             value={formData.quantity}
             onChange={(e) => setFormData({ ...formData, quantity: Number(e.target.value) })}
             required
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className={`${inputClass} tabular-nums`}
           />
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-gray-700 mb-1">Unit Cost</label>
+          <label className={labelClass}>Unit Cost</label>
           <input
             type="number"
-            placeholder="Unit Cost"
+            step="0.01"
+            placeholder="0.00"
             value={formData.unit_cost}
             onChange={(e) => setFormData({ ...formData, unit_cost: Number(e.target.value) })}
             required
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className={`${inputClass} tabular-nums`}
           />
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-gray-700 mb-1">Selling Price</label>
+          <label className={labelClass}>Selling Price</label>
           <input
             type="number"
-            placeholder="Selling Price"
+            step="0.01"
+            placeholder="0.00"
             value={formData.selling_price}
             onChange={(e) => setFormData({ ...formData, selling_price: Number(e.target.value) })}
             required
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className={`${inputClass} tabular-nums`}
           />
         </div>
       </div>
 
+      {/* uses shared .erp-btn-primary recipe so every CTA matches the app */}
       <button
         type="submit"
-        className="mt-2 w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2 rounded-lg transition-colors shadow-sm"
+        className="erp-btn-inverse mt-2 w-full"
       >
         {isEditing ? 'Update Product' : 'Save Product'}
       </button>
