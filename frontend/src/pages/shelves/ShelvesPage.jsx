@@ -1,31 +1,42 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import toast from 'react-hot-toast';
 import API from '../../api/axios';
 import { isWorker } from '../../utils/Permissions';
 import ShelfCard from '../../components/shelves/ShelfCard';
 import ShelfForm from '../../components/shelves/ShelfForm';
+import FormDropdown from '../../components/customs/FormDropdown';
+import Modal from '../../components/customs/Modal';
 
 export default function ShelvesPage() {
   const [shelves, setShelves] = useState([]);
   const [loading, setLoading] = useState(true);
 
   // Filter & sort states
+  const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
-  const [capacityFilter, setCapacityFilter] = useState(''); // '' | 'nearly_full' | 'available' | 'empty'
+  const [capacityFilter, setCapacityFilter] = useState(''); // '' | 'nearly_full' | 'plenty_space' | 'empty'
   const [sortBy, setSortBy] = useState('id'); // 'id' | '-utilization' | 'utilization'
 
   // Modal state for creating/editing a shelf
   const [editingShelf, setEditingShelf] = useState(null);
   const [showFormModal, setShowFormModal] = useState(false);
 
+  // Track which shelf is waiting for delete confirmation (null = modal closed)
+  const [deleteTargetId, setDeleteTargetId] = useState(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
   const canManage = !isWorker();
 
-  // Fetch all shelves from Django
+  // Fetch all shelves from Django (handles both plain arrays and paginated responses)
   const fetchShelves = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await API.get('/inventory/shelf'); // check exact route in inventory/urls.py
+      const res = await API.get('/inventory/shelf');
       const list = Array.isArray(res.data) ? res.data : res.data.results || [];
       setShelves(list);
+    } catch (err) {
+      console.error('Failed to load shelves:', err);
+      toast.error('Failed to load shelves.');
     } finally {
       setLoading(false);
     }
@@ -35,7 +46,7 @@ export default function ShelvesPage() {
     fetchShelves();
   }, [fetchShelves]);
 
-  // Apply category filter, capacity threshold filter, and sorting locally
+  // Precompute fill % once, then filter & sort locally for instant feedback
   const filteredShelves = useMemo(() => {
     let list = shelves.map((s) => {
       const pctg =
@@ -43,19 +54,38 @@ export default function ShelvesPage() {
       return { ...s, _pctg: pctg };
     });
 
+    // 1. Search by shelf ID, category, or any active product seated on it
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      list = list.filter((s) => {
+        const matchesMeta =
+          String(s.id).includes(q) || s.category?.toLowerCase().includes(q);
+        const matchesProduct = (s.product_allocations || []).some(
+          (a) =>
+            a.quantity > 0 &&
+            !a.product?.is_deleted &&
+            !a.product?.is_expired &&
+            a.product?.name?.toLowerCase().includes(q)
+        );
+        return matchesMeta || matchesProduct;
+      });
+    }
+
+    // 2. Filter by storage category
     if (categoryFilter) {
       list = list.filter((s) => s.category === categoryFilter);
     }
 
-    // Capacity filter buckets (mutually clear & accurate labels)
+    // 3. Filter by capacity utilization bucket
     if (capacityFilter === 'nearly_full') {
-      list = list.filter((s) => s._pctg >= 80); // 80% - 100% full (low space left)
+      list = list.filter((s) => s._pctg >= 80);
     } else if (capacityFilter === 'plenty_space') {
-      list = list.filter((s) => s._pctg > 0 && s._pctg <= 25); // 1% - 25% full (plenty of space left)
+      list = list.filter((s) => s._pctg > 0 && s._pctg <= 25);
     } else if (capacityFilter === 'empty') {
-      list = list.filter((s) => Number(s.current_stock) === 0); // 0% full
+      list = list.filter((s) => Number(s.current_stock) === 0);
     }
 
+    // 4. Sort by shelf ID or load %
     list.sort((a, b) => {
       if (sortBy === '-utilization') return b._pctg - a._pctg;
       if (sortBy === 'utilization') return a._pctg - b._pctg;
@@ -63,24 +93,25 @@ export default function ShelvesPage() {
     });
 
     return list;
-  }, [shelves, categoryFilter, capacityFilter, sortBy]);
+  }, [shelves, search, categoryFilter, capacityFilter, sortBy]);
 
-  // Quick warehouse-wide capacity summary
+  // Quick warehouse-wide capacity summary for the header subtitle
   const totalUsed = shelves.reduce((sum, s) => sum + Number(s.current_stock || 0), 0);
   const totalCap = shelves.reduce((sum, s) => sum + Number(s.max_shelf_capacity || 0), 0);
   const overallPctg = totalCap > 0 ? ((totalUsed / totalCap) * 100).toFixed(1) : '0.0';
 
-  const [deleteTargetId, setDeleteTargetId] = useState(null);
-  const [isDeleting, setIsDeleting] = useState(false);
-
-  // delete only after user clicks "Yes, Delete" inside the popup
+  // Run delete only after user confirms inside the modal
   const confirmDelete = async () => {
     if (!deleteTargetId) return;
     setIsDeleting(true);
     try {
-      await API.delete(`/inventory/shelf/${deleteTargetId}`); 
-      setDeleteTargetId(null); // close popup
+      await API.delete(`/inventory/shelf/${deleteTargetId}`);
+      toast.success(`Shelf #${deleteTargetId} deleted!`);
+      setDeleteTargetId(null);
       fetchShelves();
+    } catch (err) {
+      console.error('Failed to delete shelf:', err);
+      toast.error(err.response?.data?.detail || 'Failed to delete shelf.');
     } finally {
       setIsDeleting(false);
     }
@@ -88,12 +119,21 @@ export default function ShelvesPage() {
 
   return (
     <div className="space-y-5">
-      {/* Header + Overall Warehouse Capacity Pill */}
+      {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Shelves ({filteredShelves.length})</h1>
-          <p className="text-sm text-gray-500">
-            Warehouse usage: <strong>{totalUsed}</strong> / {totalCap} units ({overallPctg}% full)
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-[24px] font-semibold tracking-[-0.8px] text-[var(--text-primary)]">
+              Shelves
+            </h1>
+            <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-[var(--surface)] text-[var(--text-secondary)] border border-[var(--hairline)] tabular-nums">
+              {filteredShelves.length}
+            </span>
+          </div>
+          <p className="text-sm text-[var(--text-muted)] mt-0.5 tabular-nums">
+            Warehouse usage:{' '}
+            <strong className="text-[var(--text-primary)]">{totalUsed}</strong> / {totalCap} units (
+            {overallPctg}% full)
           </p>
         </div>
 
@@ -104,56 +144,65 @@ export default function ShelvesPage() {
               setEditingShelf(null);
               setShowFormModal(true);
             }}
-            className="px-4 py-2 text-sm font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700"
+            className="erp-btn-primary"
           >
             + Add Shelf
           </button>
         )}
       </div>
 
-      {/* Filter & Sort Toolbar */}
-      <div className="bg-white p-3 rounded-xl border border-gray-200 flex flex-wrap items-center gap-3">
-        <select
+      {/* Search, Filter & Sort Toolbar */}
+      <div className="erp-panel p-3.5 flex flex-wrap items-center gap-3">
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search shelf # or product..."
+          className="erp-input w-full sm:w-64 placeholder:text-[var(--text-muted)]"
+        />
+
+        <FormDropdown
           value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-          className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg bg-white"
-        >
-          <option value="">All Categories</option>
-          <option value="PERISHABLE">Perishable Goods</option>
-          <option value="NON_PERISHABLE">Non-Perishable Goods</option>
-          <option value="FROZEN">Frozen Food</option>
-          <option value="HAZMAT">Hazardous Materials</option>
-        </select>
+          onChange={setCategoryFilter}
+          options={[
+            { value: '', label: 'All Categories' },
+            { value: 'PERISHABLE', label: 'Perishable Goods' },
+            { value: 'NON_PERISHABLE', label: 'Non-Perishable Goods' },
+            { value: 'FROZEN', label: 'Frozen Food' },
+            { value: 'HAZMAT', label: 'Hazardous Materials' },
+          ]}
+        />
 
-        <select
+        <FormDropdown
           value={capacityFilter}
-          onChange={(e) => setCapacityFilter(e.target.value)}
-          className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg bg-white"
-        >
-          <option value="">All Capacity Levels</option>
-          <option value="nearly_full">Nearly Full (≥ 80%)</option>
-          <option value="plenty_space">Plenty of Space (&lt; 25%)</option>
-          <option value="empty">Empty (0 units)</option>
-        </select>
+          onChange={setCapacityFilter}
+          options={[
+            { value: '', label: 'All Capacity Levels' },
+            { value: 'nearly_full', label: 'Nearly Full (≥ 80%)' },
+            { value: 'plenty_space', label: 'Plenty of Space (1–25%)' },
+            { value: 'empty', label: 'Empty (0 units)' },
+          ]}
+        />
 
-        <select
+        <FormDropdown
           value={sortBy}
-          onChange={(e) => setSortBy(e.target.value)}
-          className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg bg-white"
-        >
-          <option value="id">Sort: Shelf ID (ASC)</option>
-          <option value="-utilization">Sort: Most Loads</option>
-          <option value="utilization">Sort: Least Loads</option>
-        </select>
+          onChange={setSortBy}
+          options={[
+            { value: 'id', label: 'Sort: Shelf ID (ASC)' },
+            { value: '-utilization', label: 'Sort: Most Loaded' },
+            { value: 'utilization', label: 'Sort: Least Loaded' },
+          ]}
+        />
 
-        {(categoryFilter || capacityFilter) && (
+        {(search || categoryFilter || capacityFilter) && (
           <button
             type="button"
             onClick={() => {
+              setSearch('');
               setCategoryFilter('');
               setCapacityFilter('');
             }}
-            className="text-xs text-gray-500 hover:text-gray-900 underline"
+            className="erp-btn-ghost underline underline-offset-2"
           >
             Clear filters
           </button>
@@ -162,10 +211,12 @@ export default function ShelvesPage() {
 
       {/* Responsive Shelf Card Grid */}
       {loading ? (
-        <div className="py-12 text-center text-gray-400 text-sm">Loading shelves...</div>
+        <div className="py-12 text-center text-[var(--text-muted)] text-sm">
+          Loading shelves...
+        </div>
       ) : filteredShelves.length === 0 ? (
-        <div className="py-12 text-center text-gray-400 text-sm bg-white rounded-xl border border-gray-200">
-          No shelves match your current filters.
+        <div className="erp-panel py-12 text-center text-[var(--text-muted)] text-sm">
+          No shelves match your current search or filter.
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -178,7 +229,7 @@ export default function ShelvesPage() {
                 setEditingShelf(s);
                 setShowFormModal(true);
               }}
-              onDeleteClick={(id) => setDeleteTargetId(id)} 
+              onDeleteClick={(id) => setDeleteTargetId(id)}
             />
           ))}
         </div>
@@ -186,60 +237,52 @@ export default function ShelvesPage() {
 
       {/* Modal Wrapper around ShelfForm */}
       {showFormModal && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-xl">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="text-lg font-bold">
-                {editingShelf ? `Edit Shelf #${editingShelf.id}` : 'Create New Shelf'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowFormModal(false)}
-                className="text-gray-400 hover:text-gray-700"
-              >
-                ✕
-              </button>
-            </div>
-            <ShelfForm
-              initialData={editingShelf}
-              onSuccess={() => {
-                setShowFormModal(false);
-                fetchShelves();
-              }}
-            />
-          </div>
-        </div>
+        <Modal
+          onClose={() => setShowFormModal(false)}
+          title={editingShelf ? `Edit Shelf #${editingShelf.id}` : 'Add New Shelf'}
+        >
+          <ShelfForm
+            initialData={editingShelf}
+            onSuccess={() => {
+              setShowFormModal(false);
+              fetchShelves();
+            }}
+          />
+        </Modal>
       )}
 
-      {/* Custom Delete Confirmation Popup */}
+      {/* Delete Confirmation Popup */}
       {deleteTargetId !== null && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-xl space-y-4">
-            <h3 className="text-lg font-bold text-gray-900">Delete Shelf?</h3>
-            <p className="text-sm text-gray-600">
-              Are you sure you want to delete this Shelf?
-            </p>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => setDeleteTargetId(null)}
-                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={confirmDelete}
-                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg disabled:opacity-50"
-              >
-                {isDeleting ? 'Deleting...' : 'Yes, Delete'}
-              </button>
-            </div>
+        <Modal
+          onClose={() => setDeleteTargetId(null)}
+          title="Delete Shelf"
+          maxWidth="max-w-sm"
+          closeOnBackdrop
+          busy={isDeleting}
+        >
+          <p className="text-sm text-[var(--text-muted)] mb-5">
+            Are you sure you want to delete Shelf #{deleteTargetId}?
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              data-autofocus
+              type="button"
+              disabled={isDeleting}
+              onClick={() => setDeleteTargetId(null)}
+              className="erp-btn-secondary disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={confirmDelete}
+              className="erp-btn-danger"
+            >
+              {isDeleting ? 'Deleting...' : 'Delete'}
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );
