@@ -1,8 +1,32 @@
 import { Fragment } from 'react';
 import { Link } from 'react-router-dom';
 
+// Master list of columns the user can toggle on/off in SalesPage
+export const ALL_SALES_COLUMNS = [
+  { key: 'id', label: 'Receipt', sortable: true, defaultVisible: true },
+  { key: 'product', label: 'Product', sortable: false, defaultVisible: true },
+  { key: 'quantity_sold', label: 'Qty Sold', sortable: true, defaultVisible: true },
+  { key: 'unit_price', label: 'Unit Price', sortable: false, defaultVisible: true },
+  { key: 'total_revenue', label: 'Revenue', sortable: true, defaultVisible: true },
+  { key: 'created_at', label: 'Time', sortable: true, defaultVisible: true },
+];
+
+const DEFAULT_VISIBLE_COLS = ALL_SALES_COLUMNS.filter((c) => c.defaultVisible).map(
+  (c) => c.key
+);
+
+// Extract local YYYY-MM-DD key so rows split on the user's real calendar day
+const getDayKey = (isoString) => {
+  if (!isoString) return 'unknown';
+  const d = new Date(isoString);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+};
+
 export default function SalesTable({
   sales,
+  visibleColumns = DEFAULT_VISIBLE_COLS,
   ordering,
   onSortChange,
   selectedIds,
@@ -20,14 +44,7 @@ export default function SalesTable({
     }
   };
 
-  // Extract local calendar date key (YYYY-MM-DD) so we know when a new day starts
-  const getDayKey = (isoString) => {
-    if (!isoString) return 'unknown';
-    const d = new Date(isoString);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
-
-  // Format day banner label (e.g., "Today · Mon, Dec 7, 2026" or "Sun, Dec 6, 2026")
+  // Format day banner label (e.g., "Today · Thu, Dec 17, 2026")
   const formatDayBanner = (isoString) => {
     if (!isoString) return 'Unknown Date';
     const date = new Date(isoString);
@@ -42,7 +59,7 @@ export default function SalesTable({
     return itemKey === todayKey ? `Today · ${label}` : label;
   };
 
-  // Precompute daily totals (revenue + count) so each day separator banner shows a summary
+  // Precompute count & revenue per calendar day for the divider banners below
   const dailyTotals = sales.reduce((acc, s) => {
     const key = getDayKey(s.created_at);
     if (!acc[key]) acc[key] = { count: 0, revenue: 0 };
@@ -51,30 +68,23 @@ export default function SalesTable({
     return acc;
   }, {});
 
-  // Helper to render ▲ / ▼ sort arrows on sortable headers
-  const renderSortArrow = (colKey) => {
-    const isAsc = ordering === colKey;
-    const isDesc = ordering === `-${colKey}`;
-    return (
-      <span className={`text-[11px] ${isAsc || isDesc ? 'text-indigo-600 font-bold' : 'text-gray-400'}`}>
-        {isAsc ? '▲' : isDesc ? '▼' : '⇅'}
-      </span>
-    );
-  };
-
-  // Only show day separators when table is sorted chronologically by date
+  // Only show day separators when sorted chronologically by date
   const showDaySeparators = ordering === '-created_at' || ordering === 'created_at';
   const allSelected = sales.length > 0 && selectedIds.length === sales.length;
+  const activeCols = ALL_SALES_COLUMNS.filter((c) => visibleColumns.includes(c.key));
+  const isNumericCol = (key) => ['quantity_sold', 'unit_price', 'total_revenue'].includes(key);
 
-  // Format full date + time when sorted by Revenue/Qty/ID, or clock time only when grouped under day banners
+  // Show HH:MM only when grouped under a day banner; include month/day otherwise
   const formatRowTimestamp = (isoString) => {
     if (!isoString) return 'N/A';
     const d = new Date(isoString);
     if (showDaySeparators) {
-      // Day is already shown in the banner above -> only show HH:MM
-      return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+      return d.toLocaleTimeString(undefined, {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
     }
-    // Sorted by Revenue/Qty/ID -> show "Dec 7, 14:30" so user still sees the date
     return d.toLocaleDateString(undefined, {
       month: 'short',
       day: 'numeric',
@@ -85,60 +95,73 @@ export default function SalesTable({
   };
 
   return (
-    <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
-      <div className="overflow-x-auto">
+    <div className="erp-panel overflow-hidden">
+      <div
+        tabIndex={0}
+        aria-label="Sales data table"
+        className="overflow-x-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--inverse-ground)]"
+      >
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+            <tr className="bg-[var(--surface)] border-b-[1.5px] border-[var(--border-clear)] text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
               <th className="py-3 px-4 w-10">
                 <input
                   type="checkbox"
                   checked={allSelected}
                   onChange={onToggleSelectAll}
-                  className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                  className="rounded border-[var(--border-clear)] accent-[var(--inverse-ground)] cursor-pointer"
                 />
               </th>
 
-              <th onClick={() => handleHeaderSort('id')} className="py-3 px-4 cursor-pointer hover:text-gray-900 select-none">
-                <div className="inline-flex items-center gap-1">
-                  <span>Receipt</span>
-                  {renderSortArrow('id')}
-                </div>
-              </th>
+              {activeCols.map((col) => {
+                const isAsc = ordering === col.key;
+                const isDesc = ordering === `-${col.key}`;
 
-              <th className="py-3 px-4">Product</th>
+                return (
+                  <th
+                    key={col.key}
+                    onClick={() => col.sortable && handleHeaderSort(col.key)}
+                    className={`py-3 px-4 select-none whitespace-nowrap ${
+                      isNumericCol(col.key) ? 'text-right' : 'text-left'
+                    } ${
+                      col.sortable
+                        ? 'cursor-pointer hover:text-[var(--text-primary)] transition-colors'
+                        : ''
+                    }`}
+                  >
+                    <div
+                      className={`inline-flex items-center gap-1 ${
+                        isNumericCol(col.key) ? 'justify-end' : ''
+                      }`}
+                    >
+                      <span>{col.label}</span>
+                      {col.sortable && (
+                        <span
+                          className={`text-[10px] ${
+                            isAsc || isDesc
+                              ? 'text-[var(--text-primary)] font-bold'
+                              : 'text-[var(--text-muted)]/60'
+                          }`}
+                        >
+                          {isAsc ? '▲' : isDesc ? '▼' : '⇅'}
+                        </span>
+                      )}
+                    </div>
+                  </th>
+                );
+              })}
 
-              <th onClick={() => handleHeaderSort('quantity_sold')} className="py-3 px-4 cursor-pointer hover:text-gray-900 select-none">
-                <div className="inline-flex items-center gap-1">
-                  <span>Qty Sold</span>
-                  {renderSortArrow('quantity_sold')}
-                </div>
-              </th>
-
-              <th className="py-3 px-4">Unit Price</th>
-
-              <th onClick={() => handleHeaderSort('total_revenue')} className="py-3 px-4 cursor-pointer hover:text-gray-900 select-none">
-                <div className="inline-flex items-center gap-1">
-                  <span>Revenue</span>
-                  {renderSortArrow('total_revenue')}
-                </div>
-              </th>
-
-              <th onClick={() => handleHeaderSort('created_at')} className="py-3 px-4 cursor-pointer hover:text-gray-900 select-none">
-                <div className="inline-flex items-center gap-1">
-                  <span>Time</span>
-                  {renderSortArrow('created_at')}
-                </div>
-              </th>
-
-              <th className="py-3 px-4 text-right">Actions</th>
+              <th className="py-3 px-4 text-right whitespace-nowrap">Actions</th>
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-gray-100 text-sm">
+          <tbody className="divide-y divide-[var(--hairline)] text-sm bg-[var(--workspace-bg)]">
             {sales.length === 0 ? (
               <tr>
-                <td colSpan={8} className="py-10 text-center text-gray-400 text-sm">
+                <td
+                  colSpan={activeCols.length + 2}
+                  className="py-12 text-center text-[var(--text-muted)] text-sm"
+                >
                   No sales records match your current search or date filter.
                 </td>
               </tr>
@@ -147,9 +170,10 @@ export default function SalesTable({
                 const isSelected = selectedIds.includes(sale.id);
                 const qty = Number(sale.quantity_sold || 0);
                 const rev = Number(sale.total_revenue || 0);
+                // Derive historical unit price from the locked revenue snapshot
                 const unitPrice = qty > 0 ? (rev / qty).toFixed(2) : '0.00';
 
-                // Check if this row starts a new calendar day compared to the previous row
+                // Insert a day divider whenever the date changes from the previous row
                 const currentDay = getDayKey(sale.created_at);
                 const prevDay = idx > 0 ? getDayKey(sales[idx - 1].created_at) : null;
                 const isNewDay = showDaySeparators && currentDay !== prevDay;
@@ -157,27 +181,29 @@ export default function SalesTable({
 
                 return (
                   <Fragment key={sale.id}>
-                    {/* Full-width Day Separator Banner */}
                     {isNewDay && (
-                      <tr className="bg-slate-100/90 border-y border-slate-200/80">
-                        <td colSpan={8} className="py-2 px-4">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-bold text-slate-700 tracking-wide">
-                              📅 {formatDayBanner(sale.created_at)}
+                      <tr className="bg-[var(--surface)]/80 border-y border-[var(--border-clear)]">
+                        <td colSpan={activeCols.length + 2} className="py-2 px-4">
+                          <div className="flex items-center justify-between text-xs tabular-nums">
+                            <span className="font-semibold text-[var(--text-primary)]">
+                              {formatDayBanner(sale.created_at)}
                             </span>
-                            <span className="font-semibold text-slate-600">
+                            <span className="font-medium text-[var(--text-secondary)]">
                               {dayStats.count} {dayStats.count === 1 ? 'sale' : 'sales'} ·{' '}
-                              <span className="text-emerald-700">${dayStats.revenue.toFixed(2)}</span>
+                              <span className="font-semibold text-[#1e905e]">
+                                ${dayStats.revenue.toFixed(2)}
+                              </span>
                             </span>
                           </div>
                         </td>
                       </tr>
                     )}
 
-                    {/* Standard Sale Row */}
                     <tr
                       className={`transition-colors ${
-                        isSelected ? 'bg-indigo-50/50' : 'hover:bg-gray-50'
+                        isSelected
+                          ? 'bg-[var(--action-fill)]/20'
+                          : 'hover:bg-[var(--surface)]/60'
                       }`}
                     >
                       <td className="py-3 px-4">
@@ -185,49 +211,68 @@ export default function SalesTable({
                           type="checkbox"
                           checked={isSelected}
                           onChange={() => onToggleSelect(sale.id)}
-                          className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                          className="rounded border-[var(--border-clear)] accent-[var(--inverse-ground)] cursor-pointer"
                         />
                       </td>
 
-                      <td className="py-3 px-4 font-mono text-xs font-semibold text-gray-600">
-                        <Link
-                          to={`/sales/${sale.id}`}
-                          className="font-bold text-gray-900 hover:text-indigo-600"
-                        >
-                          #{sale.id}
-                        </Link>
-                      </td>
-
-                      <td className="py-3 px-4 font-medium text-gray-900">
-                        {sale.product_obj ? (
-                          <Link to={`/products/${sale.product_obj.id}`} className="hover:text-indigo-600">
-                            {sale.product_obj.name}
+                      {visibleColumns.includes('id') && (
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <Link
+                            to={`/sales/${sale.id}`}
+                            className="text-xs font-semibold text-[var(--text-primary)] hover:underline underline-offset-2 tabular-nums"
+                          >
+                            #{sale.id}
                           </Link>
-                        ) : (
-                          <span className="text-gray-400 italic">Unknown Product</span>
-                        )}
-                      </td>
+                        </td>
+                      )}
 
-                      <td className="py-3 px-4">
-                        <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-slate-100 text-slate-700">
-                          {qty} units
-                        </span>
-                      </td>
+                      {visibleColumns.includes('product') && (
+                        <td className="py-3 px-4 font-semibold text-[var(--text-primary)]">
+                          {sale.product_obj ? (
+                            <Link
+                              to={`/products/${sale.product_obj.id}`}
+                              className="hover:underline underline-offset-2"
+                            >
+                              {sale.product_obj.name}
+                            </Link>
+                          ) : (
+                            <span className="text-xs italic font-normal text-[var(--text-muted)]">
+                              Unknown Product
+                            </span>
+                          )}
+                        </td>
+                      )}
 
-                      <td className="py-3 px-4 text-gray-600">${unitPrice}</td>
+                      {visibleColumns.includes('quantity_sold') && (
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--surface)] text-[var(--text-secondary)] border border-[var(--hairline)] tabular-nums">
+                            {qty} {qty === 1 ? 'unit' : 'units'}
+                          </span>
+                        </td>
+                      )}
 
-                      <td className="py-3 px-4 font-semibold text-emerald-600">
-                        ${rev.toFixed(2)}
-                      </td>
+                      {visibleColumns.includes('unit_price') && (
+                        <td className="py-3 px-4 text-right text-[var(--text-secondary)] tabular-nums whitespace-nowrap">
+                          ${unitPrice}
+                        </td>
+                      )}
 
-                      <td className="py-3 px-4 text-xs text-gray-500 font-mono">
-                        {formatRowTimestamp(sale.created_at)}
-                      </td>
+                      {visibleColumns.includes('total_revenue') && (
+                        <td className="py-3 px-4 text-right font-semibold text-[#1e905e] tabular-nums whitespace-nowrap">
+                          ${rev.toFixed(2)}
+                        </td>
+                      )}
+
+                      {visibleColumns.includes('created_at') && (
+                        <td className="py-3 px-4 text-xs text-[var(--text-muted)] tabular-nums whitespace-nowrap">
+                          {formatRowTimestamp(sale.created_at)}
+                        </td>
+                      )}
 
                       <td className="py-3 px-4 text-right space-x-3 whitespace-nowrap">
                         <Link
                           to={`/sales/${sale.id}`}
-                          className="text-xs font-medium text-indigo-600 hover:text-indigo-800"
+                          className="text-xs font-semibold text-[var(--text-primary)] hover:underline underline-offset-2"
                         >
                           View
                         </Link>
@@ -236,7 +281,7 @@ export default function SalesTable({
                           <button
                             type="button"
                             onClick={() => onDeleteClick(sale.id)}
-                            className="text-xs font-medium text-rose-600 hover:text-rose-800 cursor-pointer"
+                            className="erp-btn-ghost !text-[#BB3544] hover:opacity-80"
                           >
                             Delete
                           </button>
