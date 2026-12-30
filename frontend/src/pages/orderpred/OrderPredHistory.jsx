@@ -3,6 +3,19 @@ import { Link } from 'react-router-dom';
 import API from '../../api/axios';
 import OrderPredTable from '../../components/orderpred/OrderPredTable';
 import toast from 'react-hot-toast';
+import Modal from '../../components/customs/Modal';
+import exportToCsv from '../../utils/CsvExport';
+
+// Parse YYYY-MM-DD in local time so sorting never shifts dates by timezone
+const parseLocalDate = (dateStr) => {
+  if (!dateStr) return 0;
+  const match = String(dateStr).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (match) {
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime();
+  }
+  const ts = new Date(dateStr).getTime();
+  return Number.isNaN(ts) ? 0 : ts;
+};
 
 export default function OrderPredHistory() {
   const [orderpred, setOrderPred] = useState([]);
@@ -16,6 +29,7 @@ export default function OrderPredHistory() {
   // Bulk selection & delete modal states
   const [selectedIds, setSelectedIds] = useState([]);
   const [deleteTargetId, setDeleteTargetId] = useState(null);
+  const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Fetch all order prediction logs from Django
@@ -40,13 +54,13 @@ export default function OrderPredHistory() {
 
   // Apply search, restock filter, and column sorting
   const filteredPredictions = useMemo(() => {
-    let list = orderpred.filter((op) => {
-      // Filter by restock actionability ('restock_needed' vs 'sufficient')
+    const list = orderpred.filter((op) => {
+      // filter by restock actionability
       const orderQty = Number(op.order_suggestion || 0);
       if (restockFilter === 'restock_needed' && orderQty <= 0) return false;
       if (restockFilter === 'sufficient' && orderQty > 0) return false;
 
-      // Search by product name or prediction #ID
+      // search by product name or prediction #ID
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const prodName = (
@@ -62,13 +76,13 @@ export default function OrderPredHistory() {
       return true;
     });
 
-    // Dynamic sorting by chosen column header
+    // dynamic sorting driven by clicked table header
     const desc = ordering.startsWith('-');
     const field = desc ? ordering.slice(1) : ordering;
 
     list.sort((a, b) => {
       if (field === 'target_timing') {
-        const diff = new Date(a.target_timing).getTime() - new Date(b.target_timing).getTime();
+        const diff = parseLocalDate(a.target_timing) - parseLocalDate(b.target_timing);
         return desc ? -diff : diff;
       }
       const diff = Number(a[field] || 0) - Number(b[field] || 0);
@@ -78,49 +92,20 @@ export default function OrderPredHistory() {
     return list;
   }, [orderpred, searchQuery, restockFilter, ordering]);
 
-  // Live KPI metrics computed across filtered predictions
-  const totalPredictedDemand = filteredPredictions.reduce(
-    (sum, op) => sum + Number(op.demand_prediction || 0),
-    0
-  );
-  const totalSuggestedOrder = filteredPredictions.reduce(
-    (sum, op) => sum + Number(op.order_suggestion || 0),
-    0
-  );
-  const restockAlertCount = filteredPredictions.filter(
-    (op) => Number(op.order_suggestion || 0) > 0
-  ).length;
-
-  // Export selected rows to CSV for supplier purchase orders
   const handleExportCsv = () => {
-    const rowsToExport = filteredPredictions.filter((op) => selectedIds.includes(op.id));
-    if (!rowsToExport.length) return;
-
-    const header = ['Prediction ID', 'Product', 'Predicted Demand', 'Order Suggestion', 'Target Date'];
-    const csvRows = [
-      header.join(','),
-      ...rowsToExport.map((op) => {
-        const prodName = op.product_obj?.name || op.product?.name || op.product_name || `Product #${op.product}`;
-        return [
-          op.id,
-          `"${prodName.replace(/"/g, '""')}"`,
-          op.demand_prediction,
-          op.order_suggestion,
-          op.target_timing,
-        ].join(',');
-      }),
-    ];
-
-    const blob = new Blob([csvRows.join('\n')], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `order_predictions_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const rows = filteredPredictions
+      .filter((op) => selectedIds.includes(op.id))
+      .map((op) => [
+        op.id,
+        op.product_obj?.name || op.product?.name || 'Unknown Product',
+        op.demand_prediction,
+        op.order_suggestion,
+        op.target_timing,
+      ]);
+    exportToCsv('order_predictions', ['Prediction ID', 'Product', 'Predicted Demand', 'Order Suggestion', 'Target Date'], rows);
   };
 
-  // Delete single prediction record after confirmation modal
+  // Delete single prediction record after modal confirmation
   const confirmDeleteSingle = async () => {
     if (!deleteTargetId) return;
     setIsDeleting(true);
@@ -136,13 +121,14 @@ export default function OrderPredHistory() {
     }
   };
 
-  // Bulk delete all checked records
+  // Delete all checked records in parallel only after user confirms in modal
   const handleBulkDelete = async () => {
     if (!selectedIds.length) return;
     setIsDeleting(true);
     try {
       await Promise.all(selectedIds.map((id) => API.delete(`/inventory/predictions/${id}`)));
       toast.success(`Deleted ${selectedIds.length} prediction records.`);
+      setShowBulkDeleteModal(false);
       fetchInitialData();
     } catch {
       toast.error('Some prediction records could not be deleted.');
@@ -152,66 +138,44 @@ export default function OrderPredHistory() {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* Page Header + Direct Link to Run New Forecast */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Order Prediction History ({filteredPredictions.length})</h1>
-          <p className="text-sm text-gray-500 mt-1">
-            Track all records of order predictions check. <br/> 
-            <span className="text-indigo-600 font-medium">Note:</span> Grouped by future target prediction date (unlike sales, which grouped by when they were occurred).
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-[24px] font-semibold tracking-[-0.8px] text-[var(--text-primary)]">
+              Order Prediction History
+            </h1>
+            <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-[var(--surface)] text-[var(--text-secondary)] border border-[var(--hairline)] tabular-nums">
+              {filteredPredictions.length}
+            </span>
+          </div>
+          <p className="text-sm text-[var(--text-muted)] mt-0.5">
+            Grouped by{' '}
+            <span className="font-semibold text-[var(--text-secondary)]">
+              future target prediction date
+            </span>{' '}
+            (unlike sales, which are grouped by when they occurred).
           </p>
         </div>
 
-        <Link
-          to="/orderpred/forecast"
-          className="px-4 py-2 text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-xs transition-colors"
-        >
+        <Link to="/orderpred/forecast" className="erp-btn-primary whitespace-nowrap">
           + Run New Forecast
         </Link>
       </div>
 
-      {/* Top KPI Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs">
-          <p className="text-xs font-medium text-gray-500 uppercase">Total Predicted Demand</p>
-          <p className="text-2xl font-bold text-gray-900 mt-1">{totalPredictedDemand} units</p>
-        </div>
-
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs">
-          <p className="text-xs font-medium text-gray-500 uppercase">Total Order Suggestion</p>
-          <p className="text-2xl font-bold text-emerald-600 mt-1">+{totalSuggestedOrder} units</p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() =>
-            setRestockFilter(restockFilter === 'restock_needed' ? 'all' : 'restock_needed')
-          }
-          className={`text-left p-4 rounded-xl border transition-all cursor-pointer ${
-            restockFilter === 'restock_needed'
-              ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-400'
-              : 'bg-white border-gray-200 hover:border-amber-300'
-          }`}
-        >
-          <p className="text-xs font-semibold text-amber-700 uppercase">Restock Needed</p>
-          <p className="text-2xl font-bold text-amber-700 mt-1">{restockAlertCount} SKUs</p>
-          <p className="text-[11px] text-gray-500 mt-0.5">Click to toggle restock-only filter</p>
-        </button>
-      </div>
-
-      {/* Search, Status Pills & Bulk Action Toolbar */}
-      <div className="bg-white p-3 rounded-xl border border-gray-200 flex flex-wrap items-center gap-3">
+      {/* Search, Filter Tabs & Bulk Action Toolbar */}
+      <div className="erp-panel p-3.5 flex flex-wrap items-center gap-3">
         <input
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder="Search product or pred #..."
-          className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg w-64 focus:ring-indigo-500 focus:border-indigo-500"
+          className="erp-input w-full sm:w-64 placeholder:text-[var(--text-muted)]"
         />
 
-        {/* Actionability Filter Pills */}
-        <div className="inline-flex rounded-lg border border-gray-300 bg-gray-50 p-0.5 text-xs font-semibold">
+        {/* Actionability Segmented Tabs */}
+        <div className="erp-surface !rounded-[9px] !border p-0.5 inline-flex items-center text-xs font-semibold">
           {[
             { label: 'All Forecasts', val: 'all' },
             { label: 'Restock Needed', val: 'restock_needed' },
@@ -221,10 +185,10 @@ export default function OrderPredHistory() {
               key={tab.val}
               type="button"
               onClick={() => setRestockFilter(tab.val)}
-              className={`px-3 py-1 rounded-md transition-colors cursor-pointer ${
+              className={`px-3 py-1.5 rounded-[7px] transition-colors cursor-pointer whitespace-nowrap ${
                 restockFilter === tab.val
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-gray-600 hover:text-gray-900'
+                  ? 'bg-[var(--inverse-ground)] text-[var(--inverse-text)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
               {tab.label}
@@ -234,31 +198,25 @@ export default function OrderPredHistory() {
 
         {/* Bulk CSV Export & Delete Bar */}
         {selectedIds.length > 0 && (
-          <div className="ml-auto flex items-center gap-3 bg-indigo-50/90 border border-indigo-200 px-3.5 py-1.5 rounded-lg">
-            <span className="text-xs font-semibold text-indigo-800">
+          <div className="erp-surface !rounded-[12px] flex flex-wrap items-center gap-[10px] px-3 py-[6px] sm:ml-auto">
+            <span className="text-xs font-semibold text-[var(--text-primary)] tabular-nums">
               {selectedIds.length} selected
             </span>
             <button
               type="button"
               onClick={handleExportCsv}
-              className="px-2.5 py-1 text-xs font-semibold bg-indigo-600 text-white rounded-md hover:bg-indigo-700 cursor-pointer"
+              className="erp-btn-inverse erp-btn-sm !h-auto !px-2.5 !py-1 !text-[11px] !rounded-[7px]"
             >
-              Export PO CSV
+              Export CSV
             </button>
+            <span className="h-4 w-px bg-[var(--border-clear)]" />
             <button
               type="button"
               disabled={isDeleting}
-              onClick={handleBulkDelete}
-              className="px-2.5 py-1 text-xs font-semibold bg-rose-600 text-white rounded-md hover:bg-rose-700 cursor-pointer"
+              onClick={() => setShowBulkDeleteModal(true)}
+              className="erp-btn-danger erp-btn-sm"
             >
               {isDeleting ? 'Deleting...' : 'Delete'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedIds([])}
-              className="text-xs font-medium text-indigo-700 hover:text-indigo-950 cursor-pointer"
-            >
-              Clear
             </button>
           </div>
         )}
@@ -266,7 +224,9 @@ export default function OrderPredHistory() {
 
       {/* Main Predictions Table */}
       {loading ? (
-        <div className="py-12 text-center text-gray-400 text-sm">Loading order predictions...</div>
+        <div className="erp-panel py-12 text-center text-[var(--text-muted)] text-sm">
+          Loading order predictions...
+        </div>
       ) : (
         <OrderPredTable
           predictions={filteredPredictions}
@@ -289,34 +249,73 @@ export default function OrderPredHistory() {
         />
       )}
 
-      {/* Single Delete Confirmation Modal */}
+      {/* Single Delete Confirmation Popup */}
       {deleteTargetId !== null && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-xl space-y-4">
-            <h3 className="text-lg font-bold text-gray-900">Delete Prediction #{deleteTargetId}?</h3>
-            <p className="text-sm text-gray-600">
-              Are you sure you want to delete this order prediction record?
-            </p>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => setDeleteTargetId(null)}
-                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={confirmDeleteSingle}
-                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg"
-              >
-                {isDeleting ? 'Deleting...' : 'Yes, Delete'}
-              </button>
-            </div>
+        <Modal
+          onClose={() => setDeleteTargetId(null)}
+          title={`Delete Prediction #${deleteTargetId}?`}
+          maxWidth="max-w-sm"
+          closeOnBackdrop
+          busy={isDeleting}
+        >
+          <p className="text-sm text-[var(--text-muted)] mb-5">
+            Are you sure you want to delete prediction #{deleteTargetId}? This cannot be undone.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              data-autofocus
+              type="button"
+              disabled={isDeleting}
+              onClick={() => setDeleteTargetId(null)}
+              className="erp-btn-secondary disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={confirmDeleteSingle}
+              className="erp-btn-danger"
+            >
+              {isDeleting ? 'Deleting...' : 'Delete'}
+            </button>
           </div>
-        </div>
+        </Modal>
+      )}
+
+      {/* Bulk Delete Confirmation Popup */}
+      {showBulkDeleteModal && (
+        <Modal
+          onClose={() => setShowBulkDeleteModal(false)}
+          title={`Delete ${selectedIds.length} Predictions?`}
+          maxWidth="max-w-sm"
+          closeOnBackdrop
+          busy={isDeleting}
+        >
+          <p className="text-sm text-[var(--text-muted)] mb-5">
+            Are you sure you want to delete {selectedIds.length} selected{' '}
+            {selectedIds.length === 1 ? 'record' : 'records'}? This cannot be undone.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              data-autofocus
+              type="button"
+              disabled={isDeleting}
+              onClick={() => setShowBulkDeleteModal(false)}
+              className="erp-btn-secondary disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={handleBulkDelete}
+              className="erp-btn-danger"
+            >
+              {isDeleting ? 'Deleting...' : 'Delete All'}
+            </button>
+          </div>
+        </Modal>
       )}
     </div>
   );
