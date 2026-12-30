@@ -1,8 +1,21 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import API from '../../api/axios';
 import toast from 'react-hot-toast';
+import FormDropdown from '../customs/FormDropdown';
 
-export default function SinglePrediction({ products }) {
+// Deterministic golden-ratio hue spacing so product ID pills stay distinct
+const getProductPillStyle = (productId) => {
+  const hue = Math.round(((Number(productId) * 0.618033988749895) % 1) * 360);
+  const tier = Number(productId) % 3;
+  return {
+    backgroundColor: `hsl(${hue}, ${[85, 72, 95][tier]}%, ${[93, 89, 96][tier]}%)`,
+    color: `hsl(${hue}, 75%, 24%)`,
+    borderColor: `hsl(${hue}, 60%, 76%)`,
+  };
+};
+
+export default function SinglePrediction({ products = [] }) {
   const [prediction, setPrediction] = useState(null);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -13,113 +26,146 @@ export default function SinglePrediction({ products }) {
     targetDays: '',
   });
 
+  // Trigger single-product FastAPI forecast via Django
   const handlePredict = async (e) => {
     e.preventDefault();
-    if (!formData.selectedProduct) return;
-
-    // Reset state when user submit the new request (wipe out old table, old error)
-    setLoading(true);
     setErrorMessage('');
-    setPrediction(null);
- 
-    try {
-      const response = await API.post(`inventory/predict/${formData.selectedProduct}`, {
-        // Pass key name expected by Django
-        lookback_days_sales: formData.lookbackDays,
-        target_days_prediction: formData.targetDays,
-      });
-      toast.success('Single Prediction Successfully created')
-      setPrediction(response.data);
 
+    // FormDropdown bypasses native required validation, so guard here before POSTing
+    if (!formData.selectedProduct) {
+      setErrorMessage('Please select a product.');
+      return;
+    }
+
+    // Wipe previous output before fetching so old numbers never linger
+    setLoading(true);
+    setPrediction(null);
+
+    try {
+      const response = await API.post(`/inventory/predict/${formData.selectedProduct}`, {
+        // EXACT keys expected by Django single prediction endpoint
+        lookback_days_sales: Number(formData.lookbackDays),
+        target_days_prediction: Number(formData.targetDays),
+      });
+      setPrediction(response.data);
+      toast.success('Single prediction generated!');
     } catch (err) {
-      // Inline msg for validation error and Toast msg for server error(no resp)
-      if (err.response?.status === 400){setErrorMessage(err.response?.data);} 
-      else {toast.error(err.response?.data?.error_msg || "Could not contact Django backend engine");} // dynamically handle if 1 of them or both engine are off
-      console.error("Error to run batch prediction:", err.response?.data);
+      // Inline banner for 400 validation errors; toast handles Django/FastAPI outages
+      if (err.response?.status === 400) {
+        setErrorMessage(
+          typeof err.response?.data === 'string'
+            ? err.response.data
+            : JSON.stringify(err.response?.data)
+        );
+      } else {
+        toast.error(err.response?.data?.error_msg || 'Could not contact Django backend engine');
+      }
+      console.error('Error running single prediction:', err.response?.data);
     } finally {
       setLoading(false);
     }
   };
 
-  // bcoz we access "returning the raw JSON list from FastAPI," so we only can access product object manually
+  // Look up full product object from parent state because endpoint returns raw FastAPI JSON
+  const activeProducts = products.filter((p) => !p.is_expired && !p.is_deleted);
   const matchedProduct = products.find((p) => p.id === Number(formData.selectedProduct));
+  const suggestedOrder = Number(prediction?.suggested_order ?? 0);
+  const predictedDemand = Number(prediction?.predicted_demand ?? 0);
+  const needsRestock = suggestedOrder > 0;
+
+  // Shared form tokens matching ProductForm, ShelfForm, and SaleForm
+  const labelClass =
+    'block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1.5';
+  const inputClass =
+    'erp-input w-full placeholder:text-[var(--text-muted)]/60 transition-colors';
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-      
       {/* Input Form Card */}
-      <div className="bg-white border border-gray-200 rounded-lg p-6 shadow-sm">
-        <h2 className="text-lg font-bold text-gray-900 mb-1">Single Order Prediction</h2>
-        <p className="text-xs text-gray-500 mb-4">
-          Forecast order quantity for a specific product based on historical demand and weather patterns.
-        </p>
+      <div className="erp-panel overflow-hidden">
+        <div className="p-5 sm:p-6 border-b-[1.5px] border-[var(--border-clear)]">
+          <h2 className="text-[16px] font-semibold tracking-[-0.2px] text-[var(--text-primary)]">
+            Single Order Prediction
+          </h2>
+          <p className="text-[12.5px] text-[var(--text-muted)] mt-1">
+            Forecast order quantity for one product using historical demand and weather patterns.
+          </p>
+        </div>
 
-        <form onSubmit={handlePredict} className="space-y-4">
+        <form onSubmit={handlePredict} className="p-5 sm:p-6 flex flex-col gap-4">
           {errorMessage && (
-            <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-3 rounded-lg">
-              {errorMessage}
+            <div className="flex items-start gap-2 text-xs font-medium text-[#BB3544] bg-[#FCEEF0] border border-[#BB3544]/40 px-3.5 py-2.5 rounded-xl">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#BB3544] mt-1.5 shrink-0" />
+              <span>{errorMessage}</span>
             </div>
           )}
 
-          {/* Select product dropdown */}
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Product</label>
-            <select
+            <label className={labelClass}>Product</label>
+            <FormDropdown
+              fullWidth
               value={formData.selectedProduct}
-              onChange={(e) => setFormData({ ...formData, selectedProduct: e.target.value })} /* without this, the choosen product is not appear */
-              required
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-            >
-              <option value="">-- Choose a Product --</option>
-              {products
-              .filter((p) => !p.is_expired && !p.is_deleted)
-              .map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} (Stock: {p.quantity})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Lookback days Input */}
-          <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Historical Lookback (Days)</label>
-            <input 
-              type="number" 
-              name="lookback_days"
-              placeholder="Days of past sales data to analyze (e.g. 3)" 
-              min="1"
-              value={formData.lookbackDays} 
-              onChange={(e) => setFormData({ ...formData, lookbackDays: e.target.value })}
-              required 
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              placeholder="-- Choose a Product --"
+              emptyMessage="No active products available"
+              onChange={(val) => {
+                // Clear previous forecast when product changes so results never mismatch the selection
+                setFormData({ ...formData, selectedProduct: val === '' ? '' : Number(val) });
+                setPrediction(null);
+                setErrorMessage('');
+              }}
+              options={activeProducts.map((p) => ({
+                value: p.id,
+                label: `${p.name} (Stock: ${p.quantity})`,
+              }))}
             />
           </div>
 
-          {/* Target days Input */}
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Target Prediction Period (Days)</label>
-            <input 
-              type="number" 
+            <label className={labelClass}>Historical Lookback (Days)</label>
+            <input
+              type="number"
+              name="lookback_days"
+              placeholder="Past sales days to analyze (e.g. 3)"
+              min="1"
+              value={formData.lookbackDays}
+              onChange={(e) =>
+                setFormData({
+                  ...formData,
+                  lookbackDays: e.target.value === '' ? '' : Number(e.target.value),
+                })
+              }
+              required
+              className={`${inputClass} tabular-nums`}
+            />
+          </div>
+
+          <div>
+            <label className={labelClass}>Target Prediction Period (Days)</label>
+            <input
+              type="number"
               name="target_days"
-              placeholder="Number of upcoming days to prepare stock for (e.g. 1-5)" 
+              placeholder="Upcoming days to prepare stock for (1-5)"
               min="1"
               max="5"
-              value={formData.targetDays} 
-              onChange={(e) => setFormData({ ...formData, targetDays: e.target.value })}
-              required 
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              value={formData.targetDays}
+              onChange={(e) =>
+                setFormData({
+                  ...formData,
+                  targetDays: e.target.value === '' ? '' : Number(e.target.value),
+                })
+              }
+              required
+              className={`${inputClass} tabular-nums`}
             />
-            {/* Helper text */}
-            <p className="mt-1 text-[11px] text-gray-500">
-              *Max 5 days due to OpenWeather free-tier limits.
+            <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+              Max 5 days due to OpenWeather free-tier limits.
             </p>
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2 rounded-lg transition-colors shadow-sm disabled:opacity-50"
+            className="erp-btn-inverse mt-2 w-full"
           >
             {loading ? 'Calculating Forecast...' : 'Generate Prediction'}
           </button>
@@ -127,41 +173,118 @@ export default function SinglePrediction({ products }) {
       </div>
 
       {/* Prediction Output Card */}
-      <div className="bg-white border border-gray-200 rounded-lg p-6 shadow-sm flex flex-col justify-between">
-        <div>
-          <h2 className="text-lg font-bold text-gray-900 mb-1">Prediction Result</h2>
-          <p className="text-xs text-gray-500 mb-4">AI model recommendation based on real-time factors.</p>
+      <div className="erp-panel overflow-hidden flex flex-col">
+        <div className="p-5 sm:p-6 border-b-[1.5px] border-[var(--border-clear)] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[16px] font-semibold tracking-[-0.2px] text-[var(--text-primary)]">
+              Prediction Result
+            </h2>
+            <p className="text-[12.5px] text-[var(--text-muted)] mt-1">
+              AI model recommendation based on real-time weather and stock.
+            </p>
+          </div>
 
-          {prediction ? (
-            <div className="space-y-4">
-              <div className="bg-indigo-50 border border-indigo-100 p-4 rounded-lg">
-                <span className="text-xs uppercase tracking-wide font-semibold text-indigo-600">
-                  Suggested Order Quantity
-                </span>
-                <div className="text-3xl font-extrabold text-indigo-950 mt-1">
-                  {prediction.suggested_order ?? 0} units {/* object properties must match the name FastAPI returned */}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                <div className="p-3 bg-gray-50 border border-gray-200 rounded-md">
-                  <span className="block text-xs text-gray-500">Predicted Demand</span>
-                  <span className="font-semibold text-gray-800">{prediction.predicted_demand ?? '-'}</span> {/* object properties must match what FastAPI returned */}
-                </div>
-                <div className="p-3 bg-gray-50 border border-gray-200 rounded-md">
-                  <span className="block text-xs text-gray-500">Current Stock</span>
-                  <span className="font-semibold text-gray-800"> {matchedProduct?.quantity ?? '-'} </span> {/* Current Stock from Frontend State */}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="h-80 flex items-center justify-center border-2 border-dashed border-gray-200 rounded-lg text-gray-400 text-sm">
-              Select a product and click generate to view prediction.
-            </div>
+          {prediction && (
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold rounded-full border ${
+                needsRestock
+                  ? 'bg-[#FFF6E5] text-[#af7510] border-[#af7510]/40'
+                  : 'bg-[#EAF7EF] text-[#1e905e] border-[#1e905e]/40'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  needsRestock ? 'bg-[#af7510]' : 'bg-[#1e905e]'
+                }`}
+              />
+              {needsRestock ? 'Restock Needed' : 'Stock Sufficient'}
+            </span>
           )}
         </div>
-      </div>
 
+        {loading ? (
+          <div className="flex-1 py-12 px-6 flex items-center justify-center text-sm text-[var(--text-muted)]">
+            Calculating forecast...
+          </div>
+        ) : prediction ? (
+          <div className="flex-1 flex flex-col">
+            {/* Hero Callout Strip */}
+            <div
+              className={`p-5 sm:p-6 border-b-[1.5px] border-[var(--border-clear)] ${
+                needsRestock ? 'bg-[#FFF6E5]/55' : 'bg-[#EAF7EF]/55'
+              }`}
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                Suggested Order Quantity
+              </p>
+              <p
+                className={`text-[32px] font-semibold tracking-[-0.8px] mt-1 tabular-nums ${
+                  needsRestock ? 'text-[#af7510]' : 'text-[#1e905e]'
+                }`}
+              >
+                {needsRestock
+                  ? `+${suggestedOrder} ${suggestedOrder === 1 ? 'unit' : 'units'}`
+                  : '0 units'}
+              </p>
+              <p className="text-[12px] text-[var(--text-secondary)] mt-1">
+                {needsRestock
+                  ? 'Recommended restock to cover forecast demand'
+                  : 'Current shelf stock covers forecast demand'}
+              </p>
+            </div>
+
+            {/* Flat 2-Column Metric Strip */}
+            <div className="grid grid-cols-2 divide-x divide-[var(--hairline)] border-b-[1.5px] border-[var(--border-clear)]">
+              <div className="p-5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                  Predicted Demand
+                </p>
+                <p className="text-[24px] font-semibold tracking-[-0.6px] text-[var(--text-primary)] mt-1 tabular-nums">
+                  {predictedDemand}
+                </p>
+                <p className="text-[12px] text-[var(--text-muted)] mt-1">Expected units sold</p>
+              </div>
+
+              <div className="p-5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                  Current Stock
+                </p>
+                <p className="text-[24px] font-semibold tracking-[-0.6px] text-[var(--text-primary)] mt-1 tabular-nums">
+                  {matchedProduct?.quantity ?? '—'}
+                </p>
+                <p className="text-[12px] text-[var(--text-muted)] mt-1">Units on hand</p>
+              </div>
+            </div>
+
+            {/* Linked Product Ledger Row */}
+            {matchedProduct && (
+              <div className="px-5 sm:px-6 py-3.5 flex items-center justify-between gap-3 text-[13.5px] bg-[var(--surface)]/40">
+                <span className="text-[var(--text-muted)] text-[12.5px]">Forecasted SKU</span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    style={getProductPillStyle(matchedProduct.id)}
+                    className="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-full border tabular-nums shrink-0"
+                  >
+                    #{matchedProduct.id}
+                  </span>
+                  <Link
+                    to={`/products/${matchedProduct.id}`}
+                    className="font-semibold text-[var(--text-primary)] hover:underline underline-offset-2 truncate"
+                  >
+                    {matchedProduct.name} →
+                  </Link>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="p-5 sm:p-6 flex-1 flex items-center">
+            <div className="w-full py-16 px-4 text-center border-[1.5px] border-dashed border-[var(--border-clear)] rounded-xl bg-[var(--surface)]/30 text-[var(--text-muted)] text-sm">
+              Select a product and click &ldquo;Generate Prediction&rdquo; to view the forecast.
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
