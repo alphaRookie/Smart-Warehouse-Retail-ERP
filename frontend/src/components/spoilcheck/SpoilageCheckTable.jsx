@@ -1,16 +1,23 @@
 import { Link } from 'react-router-dom';
 
-// Visual badge colors for SpoilageCheck severity levels ('DANGER' vs 'WARNING')
+// Master column list matching ProductTable / OrderPredTable pattern
+const ALL_SPOILAGE_COLUMNS = [
+  { key: 'id', label: 'Check #', sortable: true },
+  { key: 'level', label: 'Risk Level', sortable: true },
+  { key: 'product', label: 'Product', sortable: false },
+  { key: 'message', label: 'Spoilage Assessment', sortable: false },
+  { key: 'created_at', label: 'Checked At', sortable: true },
+];
+
+// Status badge tokens matching ShelfDetailPage/SaleDetailPage for instant severity scan
 const LEVEL_STYLES = {
   DANGER: {
-    badge: 'bg-rose-50 text-rose-700 border-rose-200',
-    dot: 'bg-rose-500',
-    rowTint: 'hover:bg-gray-50',
+    pill: 'bg-[#FCEEF0] text-[#BB3544] border-[#BB3544]/40',
+    dot: 'bg-[#BB3544]',
   },
   WARNING: {
-    badge: 'bg-amber-50 text-amber-800 border-amber-200',
-    dot: 'bg-amber-500',
-    rowTint: 'hover:bg-gray-50',
+    pill: 'bg-[#FFF6E5] text-[#af7510] border-[#af7510]/40',
+    dot: 'bg-[#af7510]',
   },
 };
 
@@ -23,24 +30,13 @@ export default function SpoilCheckTable({
   onToggleSelectAll,
   onDeleteClick,
 }) {
-  // Flip ascending <-> descending sort order when user clicks a column header
+  // Flip ascending <-> descending sort when user clicks a column header
   const handleHeaderSort = (colKey) => {
     if (ordering === colKey) {
       onSortChange(`-${colKey}`);
     } else {
       onSortChange(colKey);
     }
-  };
-
-  // Show ▲ / ▼ arrow on the currently sorted column
-  const renderSortArrow = (colKey) => {
-    const isAsc = ordering === colKey;
-    const isDesc = ordering === `-${colKey}`;
-    return (
-      <span className={`text-[11px] ${isAsc || isDesc ? 'text-indigo-600 font-bold' : 'text-gray-400'}`}>
-        {isAsc ? '▲' : isDesc ? '▼' : '⇅'}
-      </span>
-    );
   };
 
   // Format ISO timestamp into readable 24-hour date (e.g., "Dec 8, 2026, 17:05")
@@ -56,71 +52,75 @@ export default function SpoilCheckTable({
     });
   };
 
-  const allSelected = records.length > 0 && selectedIds.length === records.length;
+  // Only treat as select-all when every currently visible row is checked
+  const allSelected = records.length > 0 && records.every((r) => selectedIds.includes(r.id));
 
   return (
-    <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
-      <div className="overflow-x-auto">
+    <div className="erp-panel overflow-hidden">
+      {/* allow keyboard users to focus and scroll wide tables horizontally */}
+      <div
+        tabIndex={0}
+        aria-label="Spoilage checks data table"
+        className="overflow-x-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--inverse-ground)]"
+      >
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wider">
-              {/* Bulk select checkbox */}
+            <tr className="bg-[var(--surface)] border-b-[1.5px] border-[var(--border-clear)] text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+              {/* Select all checkbox */}
               <th className="py-3 px-4 w-10">
                 <input
                   type="checkbox"
+                  aria-label="Select all visible spoilage checks"
                   checked={allSelected}
                   onChange={onToggleSelectAll}
-                  className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                  className="rounded border-[var(--border-clear)] accent-[var(--inverse-ground)] cursor-pointer"
                 />
               </th>
 
-              {/* Check ID */}
-              <th
-                onClick={() => handleHeaderSort('id')}
-                className="py-3 px-4 cursor-pointer hover:text-gray-900 select-none"
-              >
-                <div className="inline-flex items-center gap-1">
-                  <span>Check #</span>
-                  {renderSortArrow('id')}
-                </div>
-              </th>
+              {/* Dynamic sortable column headers matching ProductTable */}
+              {ALL_SPOILAGE_COLUMNS.map((col) => {
+                const isAsc = ordering === col.key;
+                const isDesc = ordering === `-${col.key}`;
 
-              {/* Severity Level ('DANGER' vs 'WARNING') */}
-              <th
-                onClick={() => handleHeaderSort('level')}
-                className="py-3 px-4 cursor-pointer hover:text-gray-900 select-none"
-              >
-                <div className="inline-flex items-center gap-1">
-                  <span>Risk Level</span>
-                  {renderSortArrow('level')}
-                </div>
-              </th>
+                return (
+                  <th
+                    key={col.key}
+                    onClick={() => col.sortable && handleHeaderSort(col.key)}
+                    className={`py-3 px-4 select-none whitespace-nowrap ${
+                      col.sortable
+                        ? 'cursor-pointer hover:text-[var(--text-primary)] transition-colors'
+                        : ''
+                    }`}
+                  >
+                    <div className="inline-flex items-center gap-1">
+                      <span>{col.label}</span>
+                      {col.sortable && (
+                        <span
+                          className={`text-[10px] ${
+                            isAsc || isDesc
+                              ? 'text-[var(--text-primary)] font-bold'
+                              : 'text-[var(--text-muted)]/60'
+                          }`}
+                        >
+                          {isAsc ? '▲' : isDesc ? '▼' : '⇅'}
+                        </span>
+                      )}
+                    </div>
+                  </th>
+                );
+              })}
 
-              {/* Target Product */}
-              <th className="py-3 px-4">Product</th>
-
-              {/* Diagnostic Message */}
-              <th className="py-3 px-4">Spoilage Assessment</th>
-
-              {/* Checked Timestamp */}
-              <th
-                onClick={() => handleHeaderSort('created_at')}
-                className="py-3 px-4 cursor-pointer hover:text-gray-900 select-none"
-              >
-                <div className="inline-flex items-center gap-1">
-                  <span>Checked At</span>
-                  {renderSortArrow('created_at')}
-                </div>
-              </th>
-
-              <th className="py-3 px-4 text-right">Actions</th>
+              <th className="py-3 px-4 text-right whitespace-nowrap">Actions</th>
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-gray-100 text-sm">
+          <tbody className="divide-y divide-[var(--hairline)] text-[13.5px] bg-[var(--workspace-bg)]">
             {records.length === 0 ? (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-gray-400 text-sm">
+                <td
+                  colSpan={ALL_SPOILAGE_COLUMNS.length + 2}
+                  className="py-10 text-center text-[13px] text-[var(--text-muted)]"
+                >
                   No spoilage check records match your current filter.
                 </td>
               </tr>
@@ -129,79 +129,76 @@ export default function SpoilCheckTable({
                 const isSelected = selectedIds.includes(item.id);
                 const style = LEVEL_STYLES[item.level] || LEVEL_STYLES.WARNING;
 
-                // Safely grab product ID & name whether serializer returns nested object or flat ID
+                // Read product ID & name safely whether serializer sends nested object or flat ID
                 const prodObj =
                   item.product_obj || (typeof item.product === 'object' ? item.product : null);
                 const prodId = prodObj?.id ?? item.product;
-                const prodName = prodObj?.name || item.product_name || `Product #${prodId}`;
+                const hasProdId = prodId !== null && prodId !== undefined && prodId !== '';
+                const prodName =
+                  prodObj?.name || item.product_name || (hasProdId ? `Product #${prodId}` : '');
 
                 return (
                   <tr
                     key={item.id}
                     className={`transition-colors ${
-                      isSelected ? 'bg-indigo-50/50' : style.rowTint
+                      isSelected
+                        ? 'bg-[var(--action-fill)]/20'
+                        : 'hover:bg-[var(--surface)]/60'
                     }`}
                   >
-                    {/* Row checkbox */}
                     <td className="py-3 px-4">
                       <input
                         type="checkbox"
+                        aria-label={`Select spoilage check #${item.id}`}
                         checked={isSelected}
                         onChange={() => onToggleSelect(item.id)}
-                        className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                        className="rounded border-[var(--border-clear)] accent-[var(--inverse-ground)] cursor-pointer"
                       />
                     </td>
 
-                    {/* Record #ID */}
-                    <td className="py-3 px-4 font-mono text-xs font-semibold text-gray-600">
+                    <td className="py-3 px-4 font-mono text-[12px] font-semibold text-[var(--text-secondary)] tabular-nums whitespace-nowrap">
                       #{item.id}
                     </td>
 
-                    {/* Risk Level Pill */}
                     <td className="py-3 px-4 whitespace-nowrap">
                       <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-bold rounded-full border ${style.badge}`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold rounded-full border ${style.pill}`}
                       >
                         <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
                         {item.level}
                       </span>
                     </td>
 
-                    {/* Clickable link straight to that product's detail page */}
-                    <td className="py-3 px-4 font-medium text-gray-900 whitespace-nowrap">
-                      {prodId ? (
-                        <Link to={`/products/${prodId}`} className="hover:text-indigo-600">
-                          {prodName}{' '}
-                          <span className="text-xs font-normal text-gray-400">#{prodId}</span>
-                        </Link>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      {hasProdId ? (
+                        <div className="inline-flex items-center gap-2">
+                          <Link
+                            to={`/products/${prodId}`}
+                            className="font-semibold text-[var(--text-primary)] hover:underline underline-offset-2"
+                          >
+                            {prodName}
+                          </Link>
+                        </div>
                       ) : (
-                        <span className="text-gray-400 italic">Unknown Product</span>
+                        <span className="text-[13px] italic text-[var(--text-muted)]">
+                          Unknown Product
+                        </span>
                       )}
                     </td>
 
-                    {/* Assessment message */}
-                    <td className="py-3 px-4 text-gray-600 max-w-md">
-                      <p className="line-clamp-2 text-xs leading-relaxed">{item.message}</p>
+                    <td className="py-3 px-4 text-[var(--text-secondary)] max-w-md">
+                      <p className="line-clamp-2 text-[12.5px] leading-relaxed">{item.message}</p>
                     </td>
 
-                    {/* Timestamp */}
-                    <td className="py-3 px-4 text-xs text-gray-500 whitespace-nowrap">
+                    <td className="py-3 px-4 text-[12px] text-[var(--text-muted)] tabular-nums whitespace-nowrap">
                       {formatDate(item.created_at)}
                     </td>
 
-                    {/* Inspect / Delete actions */}
                     <td className="py-3 px-4 text-right space-x-3 whitespace-nowrap">
-                      <Link
-                        to={`/spoilage/${item.id}`}
-                        className="text-xs font-medium text-indigo-600 hover:text-indigo-800"
-                      >
-                        View
-                      </Link>
-
                       <button
                         type="button"
                         onClick={() => onDeleteClick(item.id)}
-                        className="text-xs font-medium text-rose-600 hover:text-rose-800 cursor-pointer"
+                        className="erp-btn-ghost !text-[#BB3544] hover:opacity-80"
                       >
                         Delete
                       </button>
